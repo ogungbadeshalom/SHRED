@@ -9,7 +9,7 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "demo": "tsx src/cli.ts demo/sample-alerts.txt"
+    "demo": "tsx src/demo.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
