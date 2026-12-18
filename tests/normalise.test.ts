@@ -55,6 +55,24 @@ describe("normalise - balanceBefore derivation", () => {
     expect(problems).toEqual([]);
     expect((alerts[0] as { balanceBefore: bigint }).balanceBefore).toBe(500n);
   });
+
+  // Plan §9 names "balance exactly zero". Off-by-one risk: a check written as
+  // balance <= 0 would reject a legitimate 0.00 after a full withdrawal. Pin
+  // BOTH sides of the edge: balanceAfter 0.00 valid, balanceBefore 0.00 valid.
+  it("keeps an alert whose balanceAfter is exactly 0.00", () => {
+    const { alerts, problems } = normalise([parsed("DR", 5_000n, 0n)]);
+    expect(problems).toEqual([]); // must NOT be a NEGATIVE_BALANCE problem
+    expect(alerts).toHaveLength(1);
+    expect((alerts[0] as { balanceAfter: bigint }).balanceAfter).toBe(0n);
+    expect((alerts[0] as { balanceBefore: bigint }).balanceBefore).toBe(5_000n);
+  });
+
+  it("keeps an alert whose balanceBefore is exactly 0.00", () => {
+    const { alerts, problems } = normalise([parsed("CR", 3_000n, 3_000n)]);
+    expect(problems).toEqual([]);
+    expect(alerts).toHaveLength(1);
+    expect((alerts[0] as { balanceBefore: bigint }).balanceBefore).toBe(0n);
+  });
 });
 
 describe("normalise - negative balance rejection", () => {
