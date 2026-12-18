@@ -1,0 +1,32 @@
+# Shred demo input — ExampleBank profile format (plan section 4B).
+#
+# Synthetic data only (plan rule 9): ExampleBank is a fictitious bank and
+# ***1234 is not a real account number.
+#
+# The SAME shuffled history as demo/sample-alerts.txt, written in the
+# ExampleBank text-alert format instead of the plain format. Timestamps are
+# replaced by DD/MM day keys (e.g. 03/11 = 3 November) — a date without a
+# year, so Shred treats it as coarse unless --year is given.
+#
+# Run:  npm run demo:profile        (coarse dates + warning)
+#       npm run demo:profile -- --year 2026   (resolved dates)
+#
+# The true history (hidden by the shuffle), matching demo/sample-alerts.txt:
+#   12,000.50 --CR 25,000.00--> 37,000.50 --DR 1,500.00--> 35,500.50
+#   --CR 600.00--> 36,100.50 --CR 19,000.00--> 55,100.50 --CR 50.00--> 55,150.50
+#   --DR 15,000.00--> 40,150.50 --CR 5,050.00--> 45,200.50 --DR 15,000.00--> 30,200.50
+#   --CR 300.00--> 30,500.50 --DR 300.50--> 30,200.00 --CR 15,000.00--> 45,200.00
+#   --DR 4,000.00--> 41,200.00
+#
+ExampleBank: Credit NGN 25,000.00 to acct ***1234 on 03/11 by transfer. Bal NGN 37,000.50.
+ExampleBank: Credit NGN 15,000.00 to acct ***1234 on 21/11 by save. Bal NGN 45,200.00.
+ExampleBank: Debit NGN 300.50 to acct ***1234 on 18/11 by fee. Bal NGN 30,200.00.
+ExampleBank: Debit NGN 15,000.00 to acct ***1234 on 14/11 by atm. Bal NGN 40,150.50.
+ExampleBank: Credit NGN 600.00 to acct ***1234 on 06/11 by transfer. Bal NGN 36,100.50.
+ExampleBank: Debit NGN 1,500.00 to acct ***1234 on 05/11 by ussd. Bal NGN 35,500.50.
+ExampleBank: Debit NGN 4,000.00 to acct ***1234 on 22/11 by atm. Bal NGN 41,200.00.
+ExampleBank: Credit NGN 300.00 to acct ***1234 on 17/11 by cash. Bal NGN 30,500.50.
+ExampleBank: Debit NGN 15,000.00 to acct ***1234 on 16/11 by transfer. Bal NGN 30,200.50.
+ExampleBank: Credit NGN 19,000.00 to acct ***1234 on 09/11 by salary. Bal NGN 55,100.50.
+ExampleBank: Credit NGN 50.00 to acct ***1234 on 10/11 by interest. Bal NGN 55,150.50.
+ExampleBank: Credit NGN 5,050.00 to acct ***1234 on 15/11 by refund. Bal NGN 45,200.50.
