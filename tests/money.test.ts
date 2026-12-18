@@ -136,6 +136,12 @@ describe("parseKobo - rejections", () => {
     expectReject("1,2,3", "STRAY_CHARS");
     expectReject("12,345,67", "STRAY_CHARS");
     expectReject("1,23", "STRAY_CHARS");
+    // Later-group violations (the shape judges would type): a weakened regex
+    // that validated only the first group would pass without these pinned.
+    expectReject("12,34567", "STRAY_CHARS");
+    expectReject("1,234,5678.00", "STRAY_CHARS");
+    // A comma directly after a currency prefix is stray, not grouping.
+    expectReject("NGN,25,000", "STRAY_CHARS");
   });
 
   it("carries the caller's line number on the error", () => {
