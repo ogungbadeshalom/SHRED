@@ -277,14 +277,18 @@ describe("dedupe - the survivor carries the richest ts/day (issue #25, bug 2)", 
 
 describe("dedupe - performance (twin lookup is not quadratic) [perf]", () => {
   // Loose CI-safe ceilings, same policy as the reconstruct perf test: local
-  // runs of the indexed lookup take well under a second, a slow CI runner a
-  // few times that — but the OLD bucket.find scan was quadratic (20k identical
-  // bare alerts ≈ 7s, 40k ≈ 21s, 80k ≈ 126s) and would need minutes. Budgets
-  // sit an order of magnitude over healthy runs yet catch the regression.
-  // Each shape exercises one index path:
-  //   bare — identical alerts with no ref and no ts (possible-dup list);
-  //   ref  — distinct refs, so nothing ever matches (ref index);
-  //   ts   — distinct ts with no ref, so nothing ever matches (ts index).
+  // runs of the indexed lookup take well under 1.5s at the plan's 200k cap
+  // (measured: 200k identical bare 424ms, 200k distinct refs 1.2s, 200k
+  // identical ref'd 499ms), a slow CI runner a few times that — but the OLD
+  // bucket.find scan was quadratic (20k identical bare alerts ≈ 7s, 40k ≈
+  // 21s, 80k ≈ 126s; measured here: 50k bare = 581s) and would need minutes
+  // at 200k. Budgets sit an order of magnitude over healthy runs yet catch
+  // the regression. Each shape exercises one index path:
+  //   bare     — identical alerts, no ref, no ts (possible-dup list);
+  //   ref      — distinct refs, so nothing ever matches (ref index);
+  //   ts       — distinct ts, no ref, so nothing ever matches (ts index);
+  //   same-ref — 200k copies of ONE ref'd alert: 199,999 exact drops.
+  //   mixed    — the worst realistic pile: two big shapes interleaved.
 
   /** Wall-clock budget per shape, generous for slow CI (see comment above). */
   const BUDGET_MS = 15_000;
@@ -292,7 +296,10 @@ describe("dedupe - performance (twin lookup is not quadratic) [perf]", () => {
    * budget assertion with a clear message, not a silent default-timeout kill. */
   const TEST_TIMEOUT_MS = 60_000;
 
-  function run(shape: "bare" | "ref" | "ts", n: number): { keptCount: number; ms: number } {
+  function run(
+    shape: "bare" | "ref" | "ts" | "same-ref" | "mixed",
+    n: number,
+  ): { keptCount: number; ms: number } {
     const alerts: NormalisedAlert[] = [];
     for (let i = 0; i < n; i++) {
       const extra =
@@ -300,30 +307,54 @@ describe("dedupe - performance (twin lookup is not quadratic) [perf]", () => {
           ? {} // identical: every alert lands in one bucket, nothing matches
           : shape === "ref"
             ? { ref: `R${i}` } // distinct refs: never a twin
-            : { ts: i + 1 }; // distinct ts, no ref: never a twin
+            : shape === "ts"
+              ? { ts: i + 1 } // distinct ts, no ref: never a twin
+              : shape === "same-ref"
+                ? { ref: "SAME" } // identical ref'd copies: all but the first drop
+                : i % 2 === 0
+                  ? {} // mixed: half bare, half distinct refs, interleaved
+                  : { ref: `R${i}` };
       alerts.push(alert("CR", 500n, 1_000_000n, extra));
     }
     const t0 = performance.now();
     const result = dedupe(alerts);
     const ms = performance.now() - t0;
-    // bare: all kept (possible dups); ref/ts: all kept (all distinct events).
-    expect(result.kept).toHaveLength(n);
-    expect(result.removed).toEqual([]);
+    // Kept/removed counts pin the semantics while the clock runs:
+    // bare/ts/ref and mixed: all kept (distinct or possible dups, never dropped);
+    // same-ref: exactly one survivor, the rest reported as duplicates of it.
+    if (shape === "same-ref") {
+      expect(result.kept).toHaveLength(1);
+      expect(result.removed).toHaveLength(n - 1);
+      expect(result.removed.every((r) => r.duplicateOf === result.kept[0]!.id)).toBe(true);
+    } else {
+      expect(result.kept).toHaveLength(n);
+      expect(result.removed).toEqual([]);
+    }
     return { keptCount: result.kept.length, ms };
   }
 
-  it("dedupes 50,000 identical bare alerts within budget [perf]", () => {
-    const { ms } = run("bare", 50_000);
+  it("dedupes 200,000 identical bare alerts within budget [perf]", () => {
+    const { ms } = run("bare", 200_000);
     expect(ms).toBeLessThan(BUDGET_MS);
   }, TEST_TIMEOUT_MS);
 
-  it("dedupes 25,000 distinct-ref alerts within budget [perf]", () => {
-    const { ms } = run("ref", 25_000);
+  it("dedupes 200,000 distinct-ref alerts within budget [perf]", () => {
+    const { ms } = run("ref", 200_000);
     expect(ms).toBeLessThan(BUDGET_MS);
   }, TEST_TIMEOUT_MS);
 
-  it("dedupes 25,000 distinct-ts ref-less alerts within budget [perf]", () => {
-    const { ms } = run("ts", 25_000);
+  it("dedupes 200,000 distinct-ts ref-less alerts within budget [perf]", () => {
+    const { ms } = run("ts", 200_000);
+    expect(ms).toBeLessThan(BUDGET_MS);
+  }, TEST_TIMEOUT_MS);
+
+  it("dedupes 200,000 copies of one ref'd alert within budget [perf]", () => {
+    const { ms } = run("same-ref", 200_000);
+    expect(ms).toBeLessThan(BUDGET_MS);
+  }, TEST_TIMEOUT_MS);
+
+  it("dedupes 100k bare + 100k distinct-ref interleaved within budget [perf]", () => {
+    const { ms } = run("mixed", 200_000);
     expect(ms).toBeLessThan(BUDGET_MS);
   }, TEST_TIMEOUT_MS);
 });
