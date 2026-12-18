@@ -1,0 +1,94 @@
+# Shred
+
+Shred takes a jumbled pile of bank debit/credit alerts and rebuilds the account's history.
+
+Bank alerts arrive out of order, duplicated, and incomplete — but each alert prints the balance *after* it. That means every alert is a step from one balance to another, and putting the alerts in the true order is a path problem on a graph. Shred solves it: alerts in, provable (or honestly flagged) history out. Money is `bigint` kobo end to end; no floating point ever touches it.
+
+## Quick start
+
+```sh
+npm ci
+npm test
+npm run demo
+```
+
+The CLI reads a file or stdin:
+
+```sh
+npx tsx src/cli.ts demo/sample-alerts.txt
+npx tsx src/cli.ts - < alerts.txt --json        # stdin, machine-readable output
+npx tsx src/cli.ts alerts.txt --strict          # exit 1 unless status is COMPLETE
+```
+
+Exit codes: `0` when the run is COMPLETE (or any status without `--strict`), `1` when not COMPLETE under `--strict`, `2` for bad usage or unreadable input. Malformed lines never stop the run — they are listed with line numbers.
+
+## Before / after
+
+Input — one fortnight of a fictitious account, alerts in arrival order, meaning hidden by the shuffle (`demo/sample-alerts.txt`):
+
+```
+CR 25000.00 37000.50 ts=2026-11-03T10:15:00Z
+CR 15000.00 45200.00 ts=2026-11-21T10:00:00Z
+DR 300.50 30200.00 ts=2026-11-18T19:25:00Z
+DR 15000.00 40150.50 ts=2026-11-14T09:30:00Z
+CR 600.00 36100.50 ts=2026-11-06T08:45:00Z
+DR 1500.00 35500.50 ts=2026-11-05T14:20:00Z
+DR 4000.00 41200.00 ts=2026-11-22T09:15:00Z
+CR 300.00 30500.50 ts=2026-11-17T16:40:00Z
+DR 15000.00 30200.50 ts=2026-11-16T11:05:00Z
+CR 19000.00 55100.50 ts=2026-11-09T12:00:00Z
+CR 50.00 55150.50 ts=2026-11-10T18:02:00Z
+CR 5050.00 45200.50 ts=2026-11-15T13:10:00Z
+```
+
+Output (`npm run demo`):
+
+```
+Shred report
+  Alerts read: 12   Duplicates removed: 0   Dropped: 0   Status: COMPLETE
+
+  Rebuilt timeline:
+      1. a1  CR    25,000.00  12,000.50 -> 37,000.50  (ts)
+      2. a6  DR     1,500.00  37,000.50 -> 35,500.50  (ts)
+      3. a5  CR       600.00  35,500.50 -> 36,100.50  (ts)
+      4. a10  CR    19,000.00  36,100.50 -> 55,100.50  (ts)
+      5. a11  CR        50.00  55,100.50 -> 55,150.50  (ts)
+      6. a4  DR    15,000.00  55,150.50 -> 40,150.50  (ts)
+      7. a12  CR     5,050.00  40,150.50 -> 45,200.50  (ts)
+      8. a9  DR    15,000.00  45,200.50 -> 30,200.50  (ts)
+      9. a8  CR       300.00  30,200.50 -> 30,500.50  (ts)
+     10. a3  DR       300.50  30,500.50 -> 30,200.00  (ts)
+     11. a2  CR    15,000.00  30,200.00 -> 45,200.00  (ts)
+     12. a7  DR     4,000.00  45,200.00 -> 41,200.00  (ts)
+```
+
+Every balance is unique here, so the order is provable and the status is `COMPLETE`. When the data does not allow proof, Shred says so instead of guessing: statuses are `COMPLETE`, `GAPS`, `AMBIGUOUS` and `INVALID`, with flags like `DUPLICATES`, `POSSIBLE_DUPLICATE`, `START_UNKNOWN`, `ORDER_UNKNOWN`, `TIMESTAMP_CONFLICT`. A run can carry several flags at once.
+
+## How it works
+
+Each alert is derived into a directed edge — balance-before (balance-after minus the signed amount) to balance-after — in a multigraph whose nodes are balances, and rebuilding the history means finding an Eulerian trail that uses every edge exactly once. Degree checks decide whether a single trail can exist at all: at most one node with one more outgoing than incoming edge (the true start), at most one with the reverse (the true end), everything connected. When those conditions hold, Hierholzer's algorithm (iterative, so 100,000 edges do not overflow the stack) lays out the trail; a circuit that returns to its starting balance has no provable start, so Shred picks a deterministic one and flags `START_UNKNOWN`. Exact duplicates are removed first; likely duplicates are kept and flagged, never silently dropped. When no single trail exists, alerts are missing: Shred adds explicit gap edges between imbalanced nodes, cuts the finished trail at each gap, and reports every gap as a net movement (e.g. "net DR 18,300.00") rather than inventing transactions. Where more than one ordering fits, a bounded search counts the alternatives; more than one means the history is reported as `AMBIGUOUS`, with the first position where two orderings differ, not silently resolved. Timestamps, when present, are cross-checked against the balance chain and any disagreement is flagged, not hidden.
+
+## Edge cases covered
+
+Every claim above has a test; `npm test` runs 120 of them across:
+
+- **Money parsing** — kobo/naira formats, `NGN`/`N`/`₦` prefixes, thousands commas, and rejections: negatives, 3+ decimals, `1e5`, `NaN`, overflow past 10¹⁵ kobo, stray characters (`tests/money.test.ts`).
+- **Input handling** — BOM, CRLF, tabs, blank lines, `#` comments, quoted values, empty and whitespace-only files, a 200,000-line cap with a clear message, and arbitrary fuzzed input that must never throw (`tests/parse.test.ts`, `tests/parse.property.test.ts`).
+- **Balance validation** — derived balance-before, balance of exactly zero, negative balances rejected unless `--allow-overdraft` (`tests/normalise.test.ts`).
+- **Duplicates** — exact duplicates dropped with "duplicate of aN"; possible duplicates kept and flagged with both source lines; legitimate repeats like `+500, -500, +500` never merged (`tests/dedupe.test.ts`, `tests/dedupe.property.test.ts`).
+- **Reconstruction** — shuffled input with unique balances recovers the exact original order; circuits flag `START_UNKNOWN`; interleaved accounts (`acct` tags) are separated, never merged; a 100,000-edge chain reconstructs in seconds (`tests/reconstruct.test.ts`).
+- **The CLI** — stdin via `-`, per-line errors with line numbers alongside good lines, exit codes 0/1/2, and no stack trace ever (`tests/cli.test.ts`).
+- **Property tests** — fixed-seed fast-check: order recovery under seeded shuffles, conservation of money across deleted alerts and gaps, duplicate cleanup, and parser fuzzing (`tests/*.property.test.ts`).
+
+## What Shred does not do
+
+- Needs the balance after each alert.
+- Cannot detect forged alerts that are internally consistent.
+- Cannot detect a missing first or last alert.
+- Fees or auto-save moves that skip alerts appear as gaps.
+- Without timestamps or refs, ambiguous histories are reported, not resolved, and segment order after a gap is a flagged guess.
+- Only the plain format and one sample profile work out of the box.
+
+## How AI tools were used
+
+Shred was built by Claude Code agents under human direction: a person wrote the plan and reviewed each step, the agents worked test-first (tests written before each module), kept the core pure and deterministic, and added property-based tests with fixed seeds to verify the invariants — order recovery, money conservation, and never throwing on bad input.

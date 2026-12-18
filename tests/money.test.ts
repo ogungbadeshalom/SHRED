@@ -17,10 +17,6 @@ describe("parseKobo - valid amounts", () => {
     expect(parseKobo("25000.55")).toBe(2_500_055n);
   });
 
-  it("parses zero", () => {
-    expect(parseKobo("0")).toBe(0n);
-  });
-
   it("parses thousands commas", () => {
     expect(parseKobo("25,000.00")).toBe(2_500_000n);
     expect(parseKobo("61,240.50")).toBe(6_124_050n);
@@ -89,6 +85,18 @@ describe("parseKobo - rejections", () => {
 
   it("rejects negatives", () => {
     expectReject("-500", "NEGATIVE");
+  });
+
+  // Plan §3: amount is kobo > 0; §9 names amount = 0 as an edge case. A zero
+  // amount would create a zero-weight graph edge in reconstruct.ts with no
+  // defined meaning, so the parse layer rejects it outright. (Balances of
+  // 0.00 stay valid — formatNaira(0n) still formats, see formatNaira tests.)
+  it("rejects amount = 0", () => {
+    expectReject("0", "ZERO");
+    expectReject("0.00", "ZERO");
+    expectReject("0.0", "ZERO");
+    expectReject("NGN 0.00", "ZERO");
+    expectReject("₦0", "ZERO");
   });
 
   it("rejects 3+ decimals", () => {

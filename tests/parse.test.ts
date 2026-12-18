@@ -164,6 +164,24 @@ describe("parseText - malformed lines", () => {
     expect((errors[0] as ParseProblem).line).toBe(1);
   });
 
+  // Plan §9: amount = 0 is an edge case. A zero amount would be a zero-weight
+  // graph edge downstream, so the line is rejected with a typed problem.
+  it("rejects amount = 0 as a per-line error with its line number", () => {
+    const { alerts, errors } = parseText("CR 1.00 2.00\nCR 0.00 100.00\nDR 5.00 3.00\n");
+    expect(alerts).toHaveLength(2); // good lines still parse
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).line).toBe(2);
+    expect((errors[0] as ParseProblem).code).toBe("ZERO");
+    expect((errors[0] as ParseProblem).message).toContain("0.00");
+  });
+
+  it("rejects a currency-prefixed zero amount", () => {
+    const { alerts, errors } = parseText("CR NGN 0.00 100.00\n");
+    expect(alerts).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("ZERO");
+  });
+
   it("reports an amount with 3 decimals as an error", () => {
     const { errors } = parseText("CR 5.005 10.00\n");
     expect(errors).toHaveLength(1);
