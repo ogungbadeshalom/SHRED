@@ -1,0 +1,16 @@
+# demo/invalid-alerts.txt — the INVALID demo (issue #23).
+#
+# Malformed lines never stop the run (plan section 8): each bad line is
+# listed with its line number and reason, and every parseable line is
+# still processed and reported. Comment lines count toward numbering,
+# so the alerts live on lines 12 to 16.
+#
+# Line 13: amount with 3 decimal places (kobo has 2).
+# Line 14: amount that is not a number.
+# Line 15: a timestamp for 30 February, which does not exist.
+# Lines 12 and 16 are good and chain: 500.00 -> 1,000.00 -> 750.00.
+CR 500.00 1000.00
+CR 12.345 1062.25
+CR twelve 1062.25
+DR 100.00 962.25 ts=2026-02-30T10:00:00Z
+DR 250.00 750.00
