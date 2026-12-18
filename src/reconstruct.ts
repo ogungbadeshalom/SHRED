@@ -216,8 +216,10 @@ function dayKey(day: string): { mm: number; dd: number } {
  * mixing timestamped and untimestamped alerts would rank incomparable keys.
  * Day ordering is chronological by (month, day); a yearless MM-DD and a full
  * date are ranked by their month/day alone (issue #16: "09-30" must not beat
- * "2025-01-01" because of an accidental character comparison). Ties break by
- * input line, keeping the result deterministic.
+ * "2025-01-01" because of an accidental character comparison). Ties (same ts,
+ * or same day key) break by input line, keeping the result deterministic —
+ * including in the ts branch (issue #19: strict `<` alone left ts ties to
+ * input order, so shuffled input could flip the start node).
  */
 function circuitStartNode(
   alerts: readonly NormalisedAlert[],
@@ -227,7 +229,8 @@ function circuitStartNode(
   if (allTs) {
     let best = alerts[0] as NormalisedAlert;
     for (const a of alerts) {
-      if ((a.ts as number) < (best.ts as number)) best = a;
+      if ((a.ts as number) < (best.ts as number) || (a.ts === best.ts && a.line < best.line))
+        best = a;
     }
     return best.balanceBefore;
   }
