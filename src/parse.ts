@@ -6,7 +6,7 @@
 //   CR 25000.00 61240.50 [key=value ...]
 // with optional ts/ref/acct/date tokens, blank lines and # comments ignored.
 
-import { parseKobo, MoneyParseError } from "./money.js";
+import { parseKobo, MoneyParseError, echoForMessage } from "./money.js";
 import type { Profile } from "./profile.js";
 
 /** A parsed alert before normalisation (ids/ids/balanceBefore come later). */
@@ -69,6 +69,32 @@ function isValidTimestamp(ts: string): boolean {
   const ms = Date.parse(ts);
   if (Number.isNaN(ms)) return false;
   return canonicalTs(ts) === new Date(ms).toISOString().replace(/\.000Z$/, "Z");
+}
+
+/**
+ * True when the "MM-DD" tail of a validated day shape is a real calendar
+ * day: month 1-12 and a day that exists in that month (31/30/29-leap/28).
+ * A yearless "02-29" is accepted (real in leap years, and there is no year
+ * to invalidate it); a dated "2025-02-29" is rejected because 2025 is not
+ * a leap year. Issue #37 BUG 2.
+ *
+ * The composed "MM-DD" string must be well-formed for the tail slices to be
+ * read as month/day; callers either pass a shape-validated day (plain
+ * format) or a padded 2-digit composition (profile format). NaN inputs
+ * (non-numeric captures) are rejected by the range checks.
+ */
+function isValidCalendarDay(date: string): boolean {
+  const mm = Number.parseInt(date.slice(-5, -3), 10);
+  const dd = Number.parseInt(date.slice(-2), 10);
+  if (mm < 1 || mm > 12 || dd < 1) return false;
+  const daysInMonth = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mm - 1] as number;
+  // February: with a year present, allow day 29 only in leap years.
+  if (mm === 2 && dd === 29 && DAY_FULL_RE.test(date)) {
+    const yyyy = Number.parseInt(date.slice(0, 4), 10);
+    const leap = (yyyy % 4 === 0 && yyyy % 100 !== 0) || yyyy % 400 === 0;
+    return leap;
+  }
+  return dd <= daysInMonth;
 }
 
 /**
@@ -181,7 +207,9 @@ function parsePlain(text: string): ParseResult {
     }
     const direction = (tokens[0] ?? "").toUpperCase();
     if (direction !== "CR" && direction !== "DR") {
-      errors.push(problem("BAD_DIRECTION", `expected CR or DR, got "${tokens[0] ?? ""}"`));
+      // User input is echoed bounded (issue #37): a 2MB token must never
+      // make a 2MB message.
+      errors.push(problem("BAD_DIRECTION", `expected CR or DR, got "${echoForMessage(tokens[0] ?? "")}"`));
       continue;
     }
     const amountRaw = tokens[1];
@@ -202,7 +230,7 @@ function parsePlain(text: string): ParseResult {
       const tok = tokens[t] as string;
       const eq = tok.indexOf("=");
       if (eq === -1) {
-        errors.push(problem("BAD_TOKEN", `expected key=value, got "${tok}"`));
+        errors.push(problem("BAD_TOKEN", `expected key=value, got "${echoForMessage(tok)}"`));
         badField = true;
         continue;
       }
@@ -212,18 +240,19 @@ function parsePlain(text: string): ParseResult {
         // Unknown keys are tolerated (forward compatibility), but must still
         // carry a non-empty value.
         if (value === "") {
-          errors.push(problem("EMPTY_VALUE", `key "${key}" has an empty value`));
+          // The key is user input too; bound its echo the same way (issue #37).
+          errors.push(problem("EMPTY_VALUE", `key "${echoForMessage(key)}" has an empty value`));
           badField = true;
         }
         continue;
       }
       if (value === "") {
-        errors.push(problem("EMPTY_VALUE", `key "${key}" has an empty value`));
+        errors.push(problem("EMPTY_VALUE", `key "${echoForMessage(key)}" has an empty value`));
         badField = true;
         continue;
       }
       if (fields[key] !== undefined) {
-        errors.push(problem("DUPLICATE_KEY", `key "${key}" appears more than once`));
+        errors.push(problem("DUPLICATE_KEY", `key "${echoForMessage(key)}" appears more than once`));
         badField = true;
         continue;
       }
@@ -259,22 +288,20 @@ function parsePlain(text: string): ParseResult {
     // can report all of its problems at once.
     const ts = fields.ts;
     if (ts !== undefined && !isValidTimestamp(ts)) {
-      errors.push(problem("BAD_TS", `ts must be a full ISO UTC timestamp, got "${ts}"`));
+      errors.push(problem("BAD_TS", `ts must be a full ISO UTC timestamp, got "${echoForMessage(ts)}"`));
       badField = true;
     }
     const date = fields.date;
     if (date !== undefined && !DAY_FULL_RE.test(date) && !DAY_SHORT_RE.test(date)) {
-      errors.push(problem("BAD_DATE", `date must be YYYY-MM-DD or MM-DD, got "${date}"`));
+      errors.push(problem("BAD_DATE", `date must be YYYY-MM-DD or MM-DD, got "${echoForMessage(date)}"`));
       badField = true;
-    } else if (date !== undefined) {
-      // Shape is right; check the calendar ranges (month 1-12, day 1-31).
-      // Month/day live at the end in both forms; the year (if any) is up front.
-      const mm = Number.parseInt(date.slice(-5, -3), 10);
-      const dd = Number.parseInt(date.slice(-2), 10);
-      if (mm < 1 || mm > 12 || dd < 1 || dd > 31) {
-        errors.push(problem("BAD_DATE", `date must be YYYY-MM-DD or MM-DD, got "${date}"`));
-        badField = true;
-      }
+    } else if (date !== undefined && !isValidCalendarDay(date)) {
+      // Shape is right; the day must still exist on a real calendar (issue
+      // #37: ts= rejects 2026-02-30 via its round-trip, so date= must not
+      // accept it either). Month/day live at the end in both forms; the
+      // year (if any) is up front.
+      errors.push(problem("BAD_DATE", `date must be YYYY-MM-DD or MM-DD, got "${echoForMessage(date)}"`));
+      badField = true;
     }
 
     // Any problem on the line: skip the alert, keep parsing the rest.
@@ -322,7 +349,10 @@ function profileMoney(
       errors.push({
         line,
         code: e.code,
-        message: `${what} "${value.trim()}" from profile ${profileName}: ${e.message}`,
+        // User input is echoed bounded (issue #37): e.message already holds
+        // the bounded echo from parseKobo; the raw capture must not double
+        // the size of the message.
+        message: `${what} "${echoForMessage(value)}" from profile ${profileName}: ${e.message}`,
       });
     } else {
       errors.push({ line, code: "MONEY_ERROR", message: String(e) });
@@ -387,7 +417,7 @@ export function parseTextWithProfile(text: string, profile: Profile): ParseResul
       errors.push({
         line: lineNumber,
         code: "PROFILE_BAD_DIRECTION",
-        message: `direction word "${g.direction ?? ""}" is not mapped in the profile's directionWords`,
+        message: `direction word "${echoForMessage(g.direction ?? "")}" is not mapped in the profile's directionWords`,
       });
       continue;
     }
@@ -423,19 +453,24 @@ export function parseTextWithProfile(text: string, profile: Profile): ParseResul
         errors.push({
           line: lineNumber,
           code: "PROFILE_BAD_DATE",
-          message: `profile captures only ${dayStr !== undefined ? "day" : "month"} (${dayStr ?? monthStr ?? ""}); both day and month are needed`,
+          // Captures are user input; bound their echoes (issue #37).
+          message: `profile captures only ${dayStr !== undefined ? "day" : "month"} (${echoForMessage(dayStr ?? monthStr ?? "")}); both day and month are needed`,
         });
       } else {
         const dayNum = Number.parseInt(dayStr, 10);
         const monthNum = Number.parseInt(monthStr, 10);
-        if (monthNum < 1 || monthNum > 12 || dayNum < 1 || dayNum > 31) {
+        // Real calendar day (issue #37 BUG 2, profile form): the composed
+        // MM-DD key must exist on a calendar, not just pass 1-31 ranges.
+        // Out-of-range month/day fail the same check (mm 1-12, dd >= 1).
+        const composed = `${String(monthNum).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
+        if (!isValidCalendarDay(composed)) {
           errors.push({
             line: lineNumber,
             code: "PROFILE_BAD_DATE",
-            message: `date ${dayStr}/${monthStr} is out of calendar range`,
+            message: `date ${echoForMessage(dayStr)}/${echoForMessage(monthStr)} is out of calendar range`,
           });
         } else {
-          day = `${String(monthNum).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
+          day = composed;
         }
       }
     }

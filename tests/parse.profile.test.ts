@@ -165,6 +165,63 @@ describe("parseText with profile - optional fields", () => {
     expect(badDay.alerts).toHaveLength(0);
     expect(badDay.errors[0]).toMatchObject({ line: 1, code: "PROFILE_BAD_DATE" });
   });
+
+  // Issue #37 BUG 2, profile form: 31/04 (DD/MM) is in 1-31 range but April
+  // has 30 days; the composed MM-DD key feeds the same ordering downstream.
+  it("impossible calendar days are rejected (profile form)", () => {
+    const feb30 = parseWith("ExampleBank: Credit 100.00 on 30/02 Bal 200.00.", p);
+    expect(feb30.alerts).toHaveLength(0);
+    expect(feb30.errors[0]).toMatchObject({ line: 1, code: "PROFILE_BAD_DATE" });
+    const apr31 = parseWith("ExampleBank: Credit 100.00 on 31/04 Bal 200.00.", p);
+    expect(apr31.alerts).toHaveLength(0);
+    expect(apr31.errors[0]).toMatchObject({ line: 1, code: "PROFILE_BAD_DATE" });
+  });
+});
+
+// Issue #37 BUG 1, profile form: the profile path echoes user captures too
+// (profileMoney, PROFILE_BAD_DIRECTION, PROFILE_BAD_DATE); every echo must
+// use the same bounded policy as the plain format and money.ts. Each case
+// uses a loose capture group so the 2MB token is actually captured (a tight
+// group would PROFILE_NO_MATCH instead) and then echoed in the problem.
+describe("parseText with profile - bounded problem messages", () => {
+  const huge = "z".repeat(2_000_000);
+  const anyDirection = profileWith(
+    "^(?<direction>[A-Za-z]+)\\s+(?<amount>[0-9,.]+)\\s+bal\\s+(?<balance>[0-9,.]+)$",
+  );
+  const looseMoney = profileWith(
+    "^(?<direction>Credit|Debit)\\s+(?<amount>.+?)\\s+bal\\s+(?<balance>[0-9,.]+)$",
+  );
+  const looseDay = profileWith(
+    "^(?<direction>Credit|Debit)\\s+(?<amount>[0-9,.]+)\\s+bal\\s+(?<balance>[0-9,.]+)\\s+on\\s+(?<day>.+?)(?:\\s+d\\s+(?<month>.+?))?$",
+  );
+  const cases: Array<[string, () => { errors: { message: string }[] }]> = [
+    [
+      "PROFILE_BAD_DIRECTION",
+      () => parseWith(`Z${huge} 100 bal 200`, anyDirection),
+    ],
+    [
+      "money capture (profileMoney)",
+      () => parseWith(`Credit ${huge} bal 200`, looseMoney),
+    ],
+    [
+      "PROFILE_BAD_DATE half date",
+      () => parseWith(`Credit 100.00 bal 200.00 on ${huge}`, looseDay),
+    ],
+    [
+      "PROFILE_BAD_DATE range",
+      () => parseWith(`Credit 100.00 bal 200.00 on ${huge} d 05`, looseDay),
+    ],
+  ];
+  for (const [name, run] of cases) {
+    it(`truncates the echoed capture in a ${name} message`, () => {
+      const { errors } = run();
+      expect(errors.length).toBeGreaterThan(0);
+      for (const e of errors) {
+        expect(e.message.length).toBeLessThan(300);
+        expect(e.message).toContain("…");
+      }
+    });
+  }
 });
 
 describe("parseText with profile - input shape parity with plain", () => {

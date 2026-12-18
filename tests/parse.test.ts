@@ -418,6 +418,71 @@ describe("parseText - later comma-group violations", () => {
   });
 });
 
+// Issue #37 BUG 1: problem messages echoed unbounded user tokens — a 2MB
+// token produced a ~2MB message (the exact class the #16 money.ts fix
+// bounded with echoForMessage). Every echo of user input in a problem
+// message must be truncated to a short prefix, so the message stays well
+// under 200 chars and survives shell pipes and the CLI's maxBuffer.
+describe("parseText - bounded problem messages", () => {
+  const huge = "z".repeat(2_000_000);
+  const cases: [string, string][] = [
+    ["BAD_DIRECTION", `X${huge} 1.00 2.00`],
+    ["BAD_TOKEN", `CR 1.00 2.00 t${huge}`],
+    ["BAD_TS", `CR 1.00 2.00 ts=${huge}`],
+    ["BAD_DATE", `CR 1.00 2.00 date=${huge}`],
+    ["EMPTY_VALUE", `CR 1.00 2.00 k${huge}=`], // huge unknown key, empty value
+  ];
+  for (const [code, line] of cases) {
+    it(`truncates the echoed value in a ${code} message`, () => {
+      const { errors } = parseText(line);
+      expect(errors).toHaveLength(1);
+      expect((errors[0] as ParseProblem).code).toBe(code);
+      const message = (errors[0] as ParseProblem).message;
+      expect(message.length).toBeLessThan(200); // bounded, not megabytes
+      expect(message).toContain("…"); // and says it was cut
+    });
+  }
+});
+
+// Issue #37 BUG 2: date= only checked month 1-12 / day 1-31, so impossible
+// calendar days (02-30, 04-31, 2025-02-29) were accepted while ts= rejects
+// the same days via a real-calendar round-trip. The bogus day then feeds
+// circuit-start ordering and day resolution downstream.
+describe("parseText - date= real calendar days", () => {
+  it("rejects 02-30 (February never has 30 days)", () => {
+    const { alerts, errors } = parseText("CR 1.00 2.00 date=02-30\n");
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("BAD_DATE");
+  });
+
+  it("rejects 04-31 (April has 30 days)", () => {
+    const { alerts, errors } = parseText("CR 1.00 2.00 date=04-31\n");
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("BAD_DATE");
+  });
+
+  it("rejects 2025-02-29 (2025 is not a leap year)", () => {
+    const { alerts, errors } = parseText("CR 1.00 2.00 date=2025-02-29\n");
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("BAD_DATE");
+  });
+
+  it("still accepts the genuine leap day 2024-02-29", () => {
+    const { alerts, errors } = parseText("CR 1.00 2.00 date=2024-02-29\n");
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).day).toBe("2024-02-29");
+  });
+
+  it("accepts yearless 02-29 (real in some year; no year to invalidate it)", () => {
+    const { alerts, errors } = parseText("CR 1.00 2.00 date=02-29\n");
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).day).toBe("02-29");
+  });
+});
+
 // test_gaps-5 on #11: canonicalTs's fraction handling (>3-digit truncation)
 // and offset collapse have no direct unit — the round-trip in isValidTimestamp
 // is the only guard. If canonicalTs's slice/pad ever drifted from what
