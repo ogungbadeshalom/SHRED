@@ -9,6 +9,7 @@
 import { readFileSync } from "node:fs";
 import { parseText, type ParseProblem } from "./parse.js";
 import { normalise, type NormaliseProblem } from "./normalise.js";
+import { dedupe, type DedupeResult } from "./dedupe.js";
 import { reconstruct, groupByAcct, type ReconstructResult } from "./reconstruct.js";
 import { formatNaira } from "./money.js";
 
@@ -68,17 +69,23 @@ function buildReport(
   alertsRead: number,
   parseProblems: readonly ParseProblem[],
   normaliseProblems: readonly NormaliseProblem[],
+  dedupeResult: DedupeResult,
   perGroup: ReconstructResult[],
 ): string {
   const lines: string[] = [];
   const dropped = normaliseProblems.length + parseProblems.length;
+  // Status flags (plan section 7): duplicates surface in the headline too.
+  const flags: string[] = [];
+  if (dedupeResult.removed.length > 0) flags.push("DUPLICATES");
+  if (dedupeResult.possible.length > 0) flags.push("POSSIBLE_DUPLICATE");
   const status = perGroup.every((g) => g.kind === "trail")
     ? "COMPLETE"
     : "NO_TRAIL"; // gaps/statuses get their real names in a later issue
+  const statusText = flags.length > 0 ? `${status} (${flags.join(", ")})` : status;
 
   lines.push("Shred report");
   lines.push(
-    `  Alerts read: ${alertsRead}   Dropped: ${dropped}   Status: ${status}`,
+    `  Alerts read: ${alertsRead}   Duplicates removed: ${dedupeResult.removed.length}   Dropped: ${dropped}   Status: ${statusText}`,
   );
 
   if (parseProblems.length > 0) {
@@ -93,6 +100,24 @@ function buildReport(
     lines.push("  Balance problems (these alerts were skipped):");
     for (const p of normaliseProblems) {
       lines.push(`    line ${p.line}: ${p.code}: ${p.message}`);
+    }
+  }
+  if (dedupeResult.removed.length > 0) {
+    lines.push("");
+    lines.push("  Exact duplicates (extras dropped, first copy kept):");
+    const byId = new Map(dedupeResult.kept.map((k) => [k.id, k] as const));
+    for (const r of dedupeResult.removed) {
+      const twin = byId.get(r.duplicateOf);
+      const twinLine = twin ? ` (line ${twin.line})` : "";
+      lines.push(`    ${r.id} (line ${r.line}) is a duplicate of ${r.duplicateOf}${twinLine}`);
+    }
+  }
+  if (dedupeResult.possible.length > 0) {
+    lines.push("");
+    lines.push("  Possible duplicates (kept — nothing distinguishes them):");
+    for (const g of dedupeResult.possible) {
+      const parts = g.ids.map((id, i) => `${id} (line ${g.lines[i]})`);
+      lines.push(`    ${parts.join(" and ")} — kept both, flagged POSSIBLE_DUPLICATE`);
     }
   }
 
@@ -133,18 +158,22 @@ function main(): void {
   if (!input.ok) fail(input.message);
 
   const { alerts: parsed, errors } = parseText(input.text);
-  const { alerts: clean, problems } = normalise(parsed, {
+  const { alerts: normalised, problems } = normalise(parsed, {
     allowOverdraft: args.allowOverdraft,
   });
 
+  // Dedupe runs before reconstruction (plan section 6): the cleaned set
+  // feeds reconstruct, and the flags surface in the report status.
+  const dedupeResult = dedupe(normalised);
+
   // Group by acct tag (plan section 7); reconstruct each group independently.
-  const groups = groupByAcct(clean);
+  const groups = groupByAcct(dedupeResult.kept);
   const perGroup: ReconstructResult[] = [];
   for (const group of groups.values()) {
     perGroup.push(reconstruct(group));
   }
 
-  console.log(buildReport(parsed.length, errors, problems, perGroup));
+  console.log(buildReport(parsed.length, errors, problems, dedupeResult, perGroup));
 }
 
 try {
