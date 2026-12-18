@@ -229,7 +229,7 @@ export function parseText(text: string): ParseResult {
     let balanceAfter = 0n;
     let moneyBad = false;
     try {
-      amount = parseKobo(amountRaw, lineNumber);
+      amount = parseKobo(amountRaw, lineNumber); // amounts: zero rejected
     } catch (e) {
       if (e instanceof MoneyParseError) {
         errors.push(problem(e.code, e.message));
@@ -239,7 +239,7 @@ export function parseText(text: string): ParseResult {
       moneyBad = true;
     }
     try {
-      balanceAfter = parseKobo(balanceRaw, lineNumber);
+      balanceAfter = parseKobo(balanceRaw, lineNumber, { allowZero: true }); // 0.00 balance is valid
     } catch (e) {
       if (e instanceof MoneyParseError) {
         errors.push(problem(e.code, e.message));

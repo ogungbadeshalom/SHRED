@@ -12,6 +12,7 @@ export const MAX_KOBO = 10n ** 15n;
 export type MoneyErrorCode =
   | "EMPTY"
   | "NEGATIVE"
+  | "ZERO"
   | "TOO_MANY_DECIMALS"
   | "NAN"
   | "EXP_NOTATION"
@@ -31,15 +32,30 @@ export class MoneyParseError extends Error {
   }
 }
 
+/** Context switches for parseKobo. */
+export type ParseKoboOptions = {
+  /**
+   * Balances may legitimately be 0.00 (a drained account); amounts may not
+   * (plan §3: amount is kobo > 0). parse.ts passes true for the balance
+   * token and false (the default) for the amount token.
+   */
+  allowZero?: boolean;
+};
+
 /**
  * Parse a naira amount string into kobo (bigint).
  * Accepts an optional currency prefix (NGN / N / ₦, case-insensitive),
  * thousands commas, and 0, 1 or 2 decimal places.
+ * Zero is rejected unless `options.allowZero` is set (balance context).
  *
  * The `line` argument (1-based) is attached to any thrown error so parse.ts
  * can point at the offending input line.
  */
-export function parseKobo(input: string | number, line?: number): bigint {
+export function parseKobo(
+  input: string | number,
+  line?: number,
+  options?: ParseKoboOptions,
+): bigint {
   // A JS number that round-trips to a clean string with ≤2 decimals is fine;
   // anything floaty (NaN, exponent forms) is rejected below via the string.
   const s =
@@ -101,6 +117,12 @@ export function parseKobo(input: string | number, line?: number): bigint {
 
   if (negative) {
     throw new MoneyParseError("NEGATIVE", `negative amounts are not allowed ("${s.trim()}")`, line);
+  }
+  // Plan §3: an amount is kobo > 0. Zero would be a zero-weight graph edge in
+  // reconstruct.ts (undefined behaviour), so it is rejected here — unless the
+  // caller is parsing a balance, which may legitimately be 0.00.
+  if (kobo === 0n && options?.allowZero !== true) {
+    throw new MoneyParseError("ZERO", `amount must be greater than zero ("${s.trim()}")`, line);
   }
   if (kobo > MAX_KOBO) {
     throw new MoneyParseError(
