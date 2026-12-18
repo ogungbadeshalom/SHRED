@@ -166,6 +166,28 @@ describe("reconstruct - circuit (all d=0)", () => {
     expect(ids(result)).toEqual([b.id, c.id, a.id]);
   });
 
+  it("breaks ts ties by input line: same alerts in two orders give the same start (issue #19)", () => {
+    // All-ts circuit where two alerts share the earliest ts (both 1000):
+    //   a (line 1): 500 -> 600, ts 1000   b (line 2): 600 -> 500, ts 1000
+    // With strict `<` only, the winner of the tie is whoever appears first
+    // in the input array, so shuffling flips the start node 500n <-> 600n.
+    const a = edge("CR", 100n, 500n, { ts: 1000 }); // 500 -> 600
+    const b = edge("DR", 100n, 600n, { ts: 1000 }); // 600 -> 500
+    const c = edge("CR", 200n, 500n, { ts: 2000 }); // 500 -> 700
+    const d = edge("DR", 200n, 700n, { ts: 3000 }); // 700 -> 500
+
+    // Order 1: [a, b, c, d] — a wins the tie by being first.
+    const order1 = expectTrail(reconstruct([a, b, c, d]));
+    expect(order1.flags).toContain("START_UNKNOWN");
+    expect(order1.timeline[0]!.balanceBefore).toBe(500n);
+    expect(ids(order1)).toEqual([a.id, b.id, c.id, d.id]);
+
+    // Order 2: same alerts, [b, a, c, d] — with the bug, b (600) wins instead.
+    const order2 = expectTrail(reconstruct([b, a, c, d]));
+    expect(order2.timeline[0]!.balanceBefore).toBe(500n); // fails today: 600n
+    expect(ids(order2)).toEqual([a.id, b.id, c.id, d.id]);
+  });
+
   it("starts at the smallest balance node when no ts or day exists", () => {
     // Circuit: 500 -> 700 -> 300 -> 500. Smallest node is 300.
     const a = edge("CR", 200n, 500n); // 500 -> 700
