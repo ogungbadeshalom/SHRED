@@ -164,6 +164,24 @@ describe("parseText - malformed lines", () => {
     expect((errors[0] as ParseProblem).line).toBe(1);
   });
 
+  // Plan §9: amount = 0 is an edge case. A zero amount would be a zero-weight
+  // graph edge downstream, so the line is rejected with a typed problem.
+  it("rejects amount = 0 as a per-line error with its line number", () => {
+    const { alerts, errors } = parseText("CR 1.00 2.00\nCR 0.00 100.00\nDR 5.00 3.00\n");
+    expect(alerts).toHaveLength(2); // good lines still parse
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).line).toBe(2);
+    expect((errors[0] as ParseProblem).code).toBe("ZERO");
+    expect((errors[0] as ParseProblem).message).toContain("0.00");
+  });
+
+  it("rejects a currency-prefixed zero amount", () => {
+    const { alerts, errors } = parseText("CR NGN 0.00 100.00\n");
+    expect(alerts).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("ZERO");
+  });
+
   it("reports an amount with 3 decimals as an error", () => {
     const { errors } = parseText("CR 5.005 10.00\n");
     expect(errors).toHaveLength(1);
@@ -317,5 +335,133 @@ describe("parseText - line cap", () => {
     const { alerts, errors } = parseText(lines.join("\n"));
     expect(errors).toEqual([]);
     expect(alerts).toHaveLength(200_000);
+  });
+
+  // The #11 fix pops the phantom empty segment a trailing newline creates in
+  // split's output; pin that the over-cap count is the real line count, not
+  // the split-array length (which would be 200,002 here).
+  it("rejects 200,001 newline-terminated lines, counting 200,001", () => {
+    const lines: string[] = [];
+    for (let i = 0; i < 200_001; i++) lines.push("CR 1.00 2.00");
+    const { alerts, errors } = parseText(lines.join("\n") + "\n");
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("TOO_MANY_LINES");
+    expect((errors[0] as ParseProblem).message).toContain("200,001");
+    expect(alerts).toEqual([]);
+  });
+});
+
+// test_gaps-3 on #11: the easy quoted shapes were pinned pre-#11; these are the
+// harder ones. tokenize strips paired quotes anywhere in a token, so an odd
+// quote leaves one literal (BAD_QUOTE), an empty pair vanishes into the token
+// (EMPTY_VALUE), and quoted money reaches parseKobo quote-free. Pin all three
+// interactions plus quoted balance/amount so tokeniser edits cannot drift.
+describe("parseText - quoted-input hard shapes", () => {
+  it("reports a quote inside a value as BAD_QUOTE", () => {
+    const { alerts, errors } = parseText('CR 1.00 2.00 ref="a"b"\n');
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("BAD_QUOTE");
+    expect((errors[0] as ParseProblem).line).toBe(1);
+  });
+
+  it("reports an empty quoted value as EMPTY_VALUE", () => {
+    const { alerts, errors } = parseText('CR 1.00 2.00 ref=""\n');
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("EMPTY_VALUE");
+    expect((errors[0] as ParseProblem).line).toBe(1);
+  });
+
+  it("parses a quoted balance", () => {
+    const { alerts, errors } = parseText('CR 25,000.00 "61,240.50"\n');
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).amount).toBe(2_500_000n);
+    expect((alerts[0] as ParsedAlert).balanceAfter).toBe(6_124_050n);
+  });
+
+  it("parses both money fields quoted", () => {
+    const { alerts, errors } = parseText('CR "25,000.00" "61,240.50"\n');
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).amount).toBe(2_500_000n);
+    expect((alerts[0] as ParsedAlert).balanceAfter).toBe(6_124_050n);
+  });
+});
+
+// test_gaps-4 on #11: the malformed-grouping suite only violated the FIRST
+// group after a comma. A weakened regex that let later groups slide would pass
+// that suite — pin the later-group shapes judges would actually type, plus the
+// NGN-prefix interaction (the comma after the prefix is stray, not grouping).
+describe("parseText - later comma-group violations", () => {
+  it("rejects a misgrouped later group after the NGN prefix", () => {
+    const { alerts, errors } = parseText("CR NGN 12,34567 61,240.50\n");
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("STRAY_CHARS");
+    expect((errors[0] as ParseProblem).line).toBe(1);
+  });
+
+  it("rejects a misgrouped third group with decimals", () => {
+    const { alerts, errors } = parseText("CR NGN 1,234,5678.00 61,240.50\n");
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("STRAY_CHARS");
+    expect((errors[0] as ParseProblem).line).toBe(1);
+  });
+
+  it("rejects a comma directly after the currency prefix as stray", () => {
+    const { alerts, errors } = parseText("CR NGN,25,000 61240.50\n");
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("STRAY_CHARS");
+    expect((errors[0] as ParseProblem).line).toBe(1);
+  });
+});
+
+// test_gaps-5 on #11: canonicalTs's fraction handling (>3-digit truncation)
+// and offset collapse have no direct unit — the round-trip in isValidTimestamp
+// is the only guard. If canonicalTs's slice/pad ever drifted from what
+// Date.parse/ISO render, valid timestamps would start being REJECTED. Pin the
+// truncation, the second boundary, the -00:00 offset, and one shape that must
+// stay invalid.
+describe("parseText - ts canonical form and truncation", () => {
+  it("truncates a >3-digit fraction to milliseconds", () => {
+    const { alerts, errors } = parseText(
+      "CR 1.00 2.00 ts=2026-01-01T00:00:00.123456789Z\n",
+    );
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).ts).toBe(
+      Date.parse("2026-01-01T00:00:00.123Z"),
+    );
+  });
+
+  it("survives the round-trip at the second boundary (.9999Z)", () => {
+    const { alerts, errors } = parseText(
+      "CR 1.00 2.00 ts=2026-01-01T00:00:00.9999Z\n",
+    );
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).ts).toBe(
+      Date.parse("2026-01-01T00:00:00.999Z"),
+    );
+  });
+
+  it("accepts a -00:00 offset as UTC", () => {
+    const { alerts, errors } = parseText(
+      "CR 1.00 2.00 ts=2026-11-03T10:15:00-00:00\n",
+    );
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).ts).toBe(
+      Date.parse("2026-11-03T10:15:00Z"),
+    );
+  });
+
+  it("keeps a fraction without Z malformed (BAD_TS)", () => {
+    const { alerts, errors } = parseText(
+      "CR 1.00 2.00 ts=2026-01-01T00:00:00.1234\n",
+    );
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("BAD_TS");
+    expect((errors[0] as ParseProblem).line).toBe(1);
   });
 });

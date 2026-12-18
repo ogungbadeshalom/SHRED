@@ -12,6 +12,7 @@ export const MAX_KOBO = 10n ** 15n;
 export type MoneyErrorCode =
   | "EMPTY"
   | "NEGATIVE"
+  | "ZERO"
   | "TOO_MANY_DECIMALS"
   | "NAN"
   | "EXP_NOTATION"
@@ -32,14 +33,41 @@ export class MoneyParseError extends Error {
 }
 
 /**
+ * Echo an offending value inside an error message, truncated to the first
+ * MAX_ECHO characters with "…" when longer (plan rule 5: clear errors — a
+ * 2,000,000-char token must never make a 2MB message; the CLI's report has
+ * to survive spawnSync's 1MB maxBuffer and ordinary shell pipes).
+ */
+const MAX_ECHO = 40;
+function echoForMessage(s: string): string {
+  const t = s.trim();
+  return t.length > MAX_ECHO ? `${t.slice(0, MAX_ECHO)}…` : t;
+}
+
+/** Context switches for parseKobo. */
+export type ParseKoboOptions = {
+  /**
+   * Balances may legitimately be 0.00 (a drained account); amounts may not
+   * (plan §3: amount is kobo > 0). parse.ts passes true for the balance
+   * token and false (the default) for the amount token.
+   */
+  allowZero?: boolean;
+};
+
+/**
  * Parse a naira amount string into kobo (bigint).
  * Accepts an optional currency prefix (NGN / N / ₦, case-insensitive),
  * thousands commas, and 0, 1 or 2 decimal places.
+ * Zero is rejected unless `options.allowZero` is set (balance context).
  *
  * The `line` argument (1-based) is attached to any thrown error so parse.ts
  * can point at the offending input line.
  */
-export function parseKobo(input: string | number, line?: number): bigint {
+export function parseKobo(
+  input: string | number,
+  line?: number,
+  options?: ParseKoboOptions,
+): bigint {
   // A JS number that round-trips to a clean string with ≤2 decimals is fine;
   // anything floaty (NaN, exponent forms) is rejected below via the string.
   const s =
@@ -62,13 +90,13 @@ export function parseKobo(input: string | number, line?: number): bigint {
   if (/^[0-9.,]*[eE][0-9.,+-]*$/.test(rest)) {
     throw new MoneyParseError(
       "EXP_NOTATION",
-      `exponent notation not allowed in amount "${s.trim()}"`,
+      `exponent notation not allowed in amount "${echoForMessage(s)}"`,
       line,
     );
   }
 
   if (rest === "NaN" || rest === "nan") {
-    throw new MoneyParseError("NAN", `amount is not a number ("${s.trim()}")`, line);
+    throw new MoneyParseError("NAN", `amount is not a number ("${echoForMessage(s)}")`, line);
   }
 
   // Shape check, in two steps:
@@ -82,13 +110,13 @@ export function parseKobo(input: string | number, line?: number): bigint {
     if (dot !== -1 && /^[0-9]*\.[0-9]{3,}$/.test(rest)) {
       throw new MoneyParseError(
         "TOO_MANY_DECIMALS",
-        `amount "${s.trim()}" has more than 2 decimal places`,
+        `amount "${echoForMessage(s)}" has more than 2 decimal places`,
         line,
       );
     }
     throw new MoneyParseError(
       "STRAY_CHARS",
-      `amount "${s.trim()}" contains characters other than digits, commas, or a decimal point`,
+      `amount "${echoForMessage(s)}" contains characters other than digits, commas, or a decimal point`,
       line,
     );
   }
@@ -100,12 +128,18 @@ export function parseKobo(input: string | number, line?: number): bigint {
   const kobo = BigInt(intPart) * 100n + BigInt(fracPart.padEnd(2, "0"));
 
   if (negative) {
-    throw new MoneyParseError("NEGATIVE", `negative amounts are not allowed ("${s.trim()}")`, line);
+    throw new MoneyParseError("NEGATIVE", `negative amounts are not allowed ("${echoForMessage(s)}")`, line);
+  }
+  // Plan §3: an amount is kobo > 0. Zero would be a zero-weight graph edge in
+  // reconstruct.ts (undefined behaviour), so it is rejected here — unless the
+  // caller is parsing a balance, which may legitimately be 0.00.
+  if (kobo === 0n && options?.allowZero !== true) {
+    throw new MoneyParseError("ZERO", `amount must be greater than zero ("${echoForMessage(s)}")`, line);
   }
   if (kobo > MAX_KOBO) {
     throw new MoneyParseError(
       "TOO_LARGE",
-      `amount "${s.trim()}" exceeds the maximum of ${MAX_KOBO} kobo`,
+      `amount "${echoForMessage(s)}" exceeds the maximum of ${MAX_KOBO} kobo`,
       line,
     );
   }

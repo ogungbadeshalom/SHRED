@@ -98,6 +98,54 @@ describe("cli - bad usage and unreadable input (exit 2)", () => {
     expect(stdout).toContain("line");
     expect(stderr).toBe("");
   });
+
+  it("does not claim COMPLETE when alerts were dropped", () => {
+    // Plan section 8 priority: INVALID > GAPS > AMBIGUOUS > COMPLETE —
+    // dropped alerts mean not COMPLETE. Two malformed lines must not produce
+    // "Dropped: 2 ... Status: COMPLETE" on one line.
+    const { status, stdout } = run(["-"], "garbage one\n%%% garbage two\nCR 1.00 2.00\n");
+    expect(status).toBe(0);
+    expect(stdout).toContain("Dropped: 2");
+    expect(stdout).not.toContain("COMPLETE");
+    expect(stdout).toContain("INVALID");
+  });
+});
+
+describe("cli - duplicates in the report", () => {
+  it("counts removed exact duplicates, lists duplicate-of lines, and flags DUPLICATES", () => {
+    // Two alerts identical except the duplicated line: a2 is dropped as an
+    // exact duplicate of a1.
+    const input = "CR 100.00 200.00 ref=R1\nCR 100.00 200.00 ref=R1\n";
+    const { status, stdout, stderr } = run(["-"], input);
+    expect(status).toBe(0);
+    expect(stderr).toBe("");
+    expect(stdout).toContain("Duplicates removed: 1");
+    expect(stdout).toContain("duplicate of a1");
+    expect(stdout).toContain("(DUPLICATES)");
+  });
+
+  it("keeps possible duplicates in the timeline and flags POSSIBLE_DUPLICATE with both lines", () => {
+    // Identical, no ref, no ts: both kept, flagged, never dropped.
+    const input = "CR 100.00 200.00\nCR 100.00 200.00\n";
+    const { status, stdout } = run(["-"], input);
+    expect(status).toBe(0);
+    expect(stdout).toContain("Duplicates removed: 0");
+    expect(stdout).toContain("POSSIBLE_DUPLICATE");
+    expect(stdout).toContain("line 1");
+    expect(stdout).toContain("line 2");
+    // Both alerts still appear in the rebuilt timeline (never silently drop).
+    expect(stdout).toContain("a1");
+    expect(stdout).toContain("a2");
+  });
+
+  it("shows no duplicate flags for a clean run", () => {
+    const input = "CR 100.00 200.00\nDR 50.00 150.00\n";
+    const { status, stdout } = run(["-"], input);
+    expect(status).toBe(0);
+    expect(stdout).toContain("Duplicates removed: 0");
+    expect(stdout).not.toContain("DUPLICATES");
+    expect(stdout).not.toContain("POSSIBLE_DUPLICATE");
+  });
 });
 
 describe("cli - overdraft flag", () => {
@@ -115,23 +163,24 @@ describe("cli - overdraft flag", () => {
 });
 
 describe("cli - ambiguity reporting (issue #12)", () => {
-  const AMBIGUOUS_DEMO = fileURLToPath(new URL("../demo/sample-ambiguous.txt", import.meta.url));
+  const AMBIGUOUS_DEMO = fileURLToPath(new URL("../demo/ambiguous-alerts.txt", import.meta.url));
 
   it("flags AMBIGUOUS for the demo ambiguous file with the divergence shown", () => {
     const { status, stdout } = run([AMBIGUOUS_DEMO]);
     expect(status).toBe(0);
     expect(stdout).toContain("Status: AMBIGUOUS");
-    expect(stdout).toContain("2 valid orderings");
-    expect(stdout).toMatch(/position 1.*a1 vs a3/s);
+    expect(stdout).toMatch(/valid orderings fit this data/);
+    expect(stdout).toMatch(/First divergence: position \d+/);
     expect(stdout).toContain("NOT proven");
   });
 
   it("flags AMBIGUOUS for the two-valid-orderings input and shows the divergence", () => {
     // Two CR alerts share balances 100.00 -> 600.00; either can go first.
+    // Distinct refs keep dedupe from flagging them as possible duplicates.
     const input = [
-      "CR 500.00 600.00",
-      "DR 500.00 100.00",
-      "CR 500.00 600.00",
+      "CR 500.00 600.00 ref=UP1",
+      "DR 500.00 100.00 ref=DOWN",
+      "CR 500.00 600.00 ref=UP2",
       "",
     ].join("\n");
     const { status, stdout, stderr } = run(["-"], input);
@@ -141,7 +190,7 @@ describe("cli - ambiguity reporting (issue #12)", () => {
     expect(stdout).toContain("AMBIGUOUS");
     // The divergence note names the first position and both alerts.
     expect(stdout).toMatch(/position 1\b/s);
-    expect(stdout).toMatch(/a1.*a3/s); // the two CR alerts are the alternatives
+    expect(stdout).toMatch(/a1 vs a3/s); // the two CR alerts are the alternatives
     // A full timeline is still shown (one of the valid orderings).
     expect(stdout).toContain("Rebuilt timeline");
     // And it says the pick is not proven.

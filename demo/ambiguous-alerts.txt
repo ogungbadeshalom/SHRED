@@ -1,0 +1,17 @@
+# demo/ambiguous-alerts.txt — the AMBIGUOUS demo (issues #23 and #12).
+#
+# Two loops of identical amounts between the same balance pair
+# (10,000.00 <-> 11,000.00), distinguished only by ref. Every Eulerian
+# order fits: R1's credit may come before or after R2's, and each debit may
+# follow its own credit or the other's. The balances cannot tell these
+# histories apart, so more than one ordering is genuinely valid.
+#
+# #12 (Step 3, bounded ordering counter) flags AMBIGUOUS and shows the
+# first alert position where two orderings differ. Because the graph is a
+# circuit that returns to its starting balance, START_UNKNOWN is flagged
+# too — and with no ts/day in the file, the reported order is the
+# deterministic choice, NOT proven.
+CR 1000.00 11000.00 ref=R1
+DR 1000.00 10000.00 ref=R1
+CR 1000.00 11000.00 ref=R2
+DR 1000.00 10000.00 ref=R2

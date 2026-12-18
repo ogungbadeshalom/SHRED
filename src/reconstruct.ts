@@ -228,10 +228,29 @@ export function reconstruct(alerts: readonly NormalisedAlert[]): ReconstructResu
 }
 
 /**
+ * A comparable key for a day string, whatever form parse.ts let through
+ * ("MM-DD" or "YYYY-MM-DD"): the last five characters are always "MM-DD",
+ * so month/day ordering needs only that suffix. The returned month and day
+ * are decimal numbers, so "09-30" vs "2025-01-01" compares chronologically
+ * (Jan 1 < Sep 30) — never as raw strings, where "09-30" < "2025-01-01".
+ */
+function dayKey(day: string): { mm: number; dd: number } {
+  return {
+    mm: Number.parseInt(day.slice(-5, -3), 10),
+    dd: Number.parseInt(day.slice(-2), 10),
+  };
+}
+
+/**
  * Circuit start (plan section 7, Step 2): earliest alert by ts, else by day,
  * else the smallest balance node. Only a *complete* ts/day key decides —
  * mixing timestamped and untimestamped alerts would rank incomparable keys.
- * Ties break by input line, keeping the result deterministic.
+ * Day ordering is chronological by (month, day); a yearless MM-DD and a full
+ * date are ranked by their month/day alone (issue #16: "09-30" must not beat
+ * "2025-01-01" because of an accidental character comparison). Ties (same ts,
+ * or same day key) break by input line, keeping the result deterministic —
+ * including in the ts branch (issue #19: strict `<` alone left ts ties to
+ * input order, so shuffled input could flip the start node).
  */
 function circuitStartNode(
   alerts: readonly NormalisedAlert[],
@@ -241,7 +260,8 @@ function circuitStartNode(
   if (allTs) {
     let best = alerts[0] as NormalisedAlert;
     for (const a of alerts) {
-      if ((a.ts as number) < (best.ts as number)) best = a;
+      if ((a.ts as number) < (best.ts as number) || (a.ts === best.ts && a.line < best.line))
+        best = a;
     }
     return best.balanceBefore;
   }
@@ -249,9 +269,11 @@ function circuitStartNode(
   if (allDay) {
     let best = alerts[0] as NormalisedAlert;
     for (const a of alerts) {
-      const aDay = a.day as string;
-      const bDay = best.day as string;
-      if (aDay < bDay || (aDay === bDay && a.line < best.line)) best = a;
+      const aKey = dayKey(a.day as string);
+      const bKey = dayKey(best.day as string);
+      const aAfterB = aKey.mm > bKey.mm || (aKey.mm === bKey.mm && aKey.dd > bKey.dd);
+      const sameDay = aKey.mm === bKey.mm && aKey.dd === bKey.dd;
+      if (!aAfterB && (sameDay ? a.line < best.line : true)) best = a;
     }
     return best.balanceBefore;
   }

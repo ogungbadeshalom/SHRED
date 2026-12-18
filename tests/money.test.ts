@@ -17,10 +17,6 @@ describe("parseKobo - valid amounts", () => {
     expect(parseKobo("25000.55")).toBe(2_500_055n);
   });
 
-  it("parses zero", () => {
-    expect(parseKobo("0")).toBe(0n);
-  });
-
   it("parses thousands commas", () => {
     expect(parseKobo("25,000.00")).toBe(2_500_000n);
     expect(parseKobo("61,240.50")).toBe(6_124_050n);
@@ -91,6 +87,18 @@ describe("parseKobo - rejections", () => {
     expectReject("-500", "NEGATIVE");
   });
 
+  // Plan §3: amount is kobo > 0; §9 names amount = 0 as an edge case. A zero
+  // amount would create a zero-weight graph edge in reconstruct.ts with no
+  // defined meaning, so the parse layer rejects it outright. (Balances of
+  // 0.00 stay valid — formatNaira(0n) still formats, see formatNaira tests.)
+  it("rejects amount = 0", () => {
+    expectReject("0", "ZERO");
+    expectReject("0.00", "ZERO");
+    expectReject("0.0", "ZERO");
+    expectReject("NGN 0.00", "ZERO");
+    expectReject("₦0", "ZERO");
+  });
+
   it("rejects 3+ decimals", () => {
     expectReject("250.005", "TOO_MANY_DECIMALS");
     expectReject("250.0055", "TOO_MANY_DECIMALS");
@@ -128,6 +136,12 @@ describe("parseKobo - rejections", () => {
     expectReject("1,2,3", "STRAY_CHARS");
     expectReject("12,345,67", "STRAY_CHARS");
     expectReject("1,23", "STRAY_CHARS");
+    // Later-group violations (the shape judges would type): a weakened regex
+    // that validated only the first group would pass without these pinned.
+    expectReject("12,34567", "STRAY_CHARS");
+    expectReject("1,234,5678.00", "STRAY_CHARS");
+    // A comma directly after a currency prefix is stray, not grouping.
+    expectReject("NGN,25,000", "STRAY_CHARS");
   });
 
   it("carries the caller's line number on the error", () => {
@@ -140,6 +154,37 @@ describe("parseKobo - rejections", () => {
     expect(err).toBeInstanceOf(MoneyParseError);
     expect((err as MoneyParseError).line).toBe(7);
     expect((err as MoneyParseError).message.length).toBeGreaterThan(0);
+  });
+
+  it("truncates the echoed value in every error message", () => {
+    // A judge feeding a huge token (or a whole 2MB line) must get a bounded
+    // error, not a 2MB message that overflows the CLI's maxBuffer.
+    const huge = "9".repeat(2_000_000);
+    const cases: (() => unknown)[] = [
+      () => parseKobo(huge), // TOO_LARGE
+      () => parseKobo(`${huge}x`), // STRAY_CHARS
+      () => parseKobo(`1.${huge}`), // TOO_MANY_DECIMALS
+      () => parseKobo(`-${huge}`), // NEGATIVE
+      () => parseKobo(`1e${huge}`), // EXP_NOTATION
+    ];
+    for (const c of cases) {
+      let err: unknown;
+      try {
+        c();
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(MoneyParseError);
+      const message = (err as MoneyParseError).message;
+      expect(message.length).toBeLessThan(200); // bounded, not megabytes
+      expect(message).toContain("…"); // and says it was cut
+    }
+    // Short values still echo in full (no ellipsis for nothing).
+    try {
+      parseKobo("25x00");
+    } catch (e) {
+      expect((e as MoneyParseError).message).not.toContain("…");
+    }
   });
 });
 

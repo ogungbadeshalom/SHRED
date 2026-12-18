@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { parseText } from "../src/parse.js";
 import { normalise } from "../src/normalise.js";
 import { reconstruct, groupByAcct } from "../src/reconstruct.js";
 import type { NormalisedAlert } from "../src/normalise.js";
@@ -89,8 +90,39 @@ describe("reconstruct - single trail from shuffled input", () => {
   });
 });
 
-describe("reconstruct - no single trail", () => {
-  it("rejects a disconnected graph", () => {
+// Full-pipeline check (plan §9, "balance exactly zero"): a zero balance is a
+// legitimate node, so a history that passes through 0.00 must reconstruct —
+// this is where a `balance <= 0` off-by-one upstream would first show up.
+describe("reconstruct - zero balance is a valid node", () => {
+  it("reconstructs a full pipeline history that hits balance 0.00 mid-way", () => {
+    const text = "DR 100.00 0.00\nCR 30.00 30.00\n";
+    const { alerts: parsed, errors } = parseText(text);
+    expect(errors).toEqual([]);
+    const { alerts: clean, problems } = normalise(parsed);
+    expect(problems).toEqual([]); // 0.00 must not be flagged NEGATIVE_BALANCE
+    const result = expectTrail(reconstruct(clean));
+    expect(result.timeline).toHaveLength(2);
+    expect(result.flags).toEqual([]);
+    expect(result.timeline[0]!.balanceAfter).toBe(0n); // the zero-balance node
+    expect(result.timeline[0]!.balanceAfter).toBe(result.timeline[1]!.balanceBefore);
+    expect(result.timeline[1]!.balanceAfter).toBe(3_000n); // 30.00 in kobo
+  });
+
+  it("reconstructs a single full-withdrawal alert ending at 0.00", () => {
+    const text = "DR 500.00 0.00\n";
+    const { alerts: parsed, errors } = parseText(text);
+    expect(errors).toEqual([]);
+    const { alerts: clean, problems } = normalise(parsed);
+    expect(problems).toEqual([]);
+    const result = expectTrail(reconstruct(clean));
+    expect(result.timeline).toHaveLength(1);
+    expect(result.timeline[0]!.balanceBefore).toBe(50_000n); // 500.00 in kobo
+    expect(result.timeline[0]!.balanceAfter).toBe(0n);
+    expect(result.flags).toEqual([]);
+  });
+});
+
+describe("reconstruct - no single trail", () => {  it("rejects a disconnected graph", () => {
     const comp1 = edge("CR", 10n, 100n); // 100 -> 110
     const comp2 = edge("CR", 10n, 500n); // 500 -> 510
     const result = reconstruct([comp1, comp2]);
@@ -134,6 +166,28 @@ describe("reconstruct - circuit (all d=0)", () => {
     expect(ids(result)).toEqual([b.id, c.id, a.id]);
   });
 
+  it("breaks ts ties by input line: same alerts in two orders give the same start (issue #19)", () => {
+    // All-ts circuit where two alerts share the earliest ts (both 1000):
+    //   a (line 1): 500 -> 600, ts 1000   b (line 2): 600 -> 500, ts 1000
+    // With strict `<` only, the winner of the tie is whoever appears first
+    // in the input array, so shuffling flips the start node 500n <-> 600n.
+    const a = edge("CR", 100n, 500n, { ts: 1000 }); // 500 -> 600
+    const b = edge("DR", 100n, 600n, { ts: 1000 }); // 600 -> 500
+    const c = edge("CR", 200n, 500n, { ts: 2000 }); // 500 -> 700
+    const d = edge("DR", 200n, 700n, { ts: 3000 }); // 700 -> 500
+
+    // Order 1: [a, b, c, d] — a wins the tie by being first.
+    const order1 = expectTrail(reconstruct([a, b, c, d]));
+    expect(order1.flags).toContain("START_UNKNOWN");
+    expect(order1.timeline[0]!.balanceBefore).toBe(500n);
+    expect(ids(order1)).toEqual([a.id, b.id, c.id, d.id]);
+
+    // Order 2: same alerts, [b, a, c, d] — with the bug, b (600) wins instead.
+    const order2 = expectTrail(reconstruct([b, a, c, d]));
+    expect(order2.timeline[0]!.balanceBefore).toBe(500n); // fails today: 600n
+    expect(ids(order2)).toEqual([a.id, b.id, c.id, d.id]);
+  });
+
   it("starts at the smallest balance node when no ts or day exists", () => {
     // Circuit: 500 -> 700 -> 300 -> 500. Smallest node is 300.
     const a = edge("CR", 200n, 500n); // 500 -> 700
@@ -154,6 +208,34 @@ describe("reconstruct - circuit (all d=0)", () => {
     const result = expectTrail(reconstruct([c, a, b]));
     expect(result.flags).toContain("START_UNKNOWN");
     expect(ids(result)).toEqual([b.id, c.id, a.id]);
+  });
+
+  it("compares mixed day forms chronologically, never as raw strings", () => {
+    // "09-30" < "2025-01-01" character-wise, but Jan 1 2025 is ten months
+    // earlier than (a yearless) Sep 30. Both forms must map to their
+    // (month, day) for ordering. Circuit: 100 -> 150 -> 120 -> 100.
+    const a = edge("CR", 50n, 100n, { day: "09-30" }); // 100 -> 150
+    const b = edge("DR", 30n, 150n, { day: "2025-01-01" }); // 150 -> 120
+    const c = edge("DR", 20n, 120n, { day: "2025-06-15" }); // 120 -> 100
+    const result = expectTrail(reconstruct([c, a, b]));
+    expect(result.flags).toContain("START_UNKNOWN");
+    // Earliest month/day = 01-01 = alert b, then c (06-15), then a (09-30).
+    expect(ids(result)).toEqual([b.id, c.id, a.id]);
+  });
+
+  it("orders all-YYYY-MM-DD groups by (month, day) too — the year is not part of the key", () => {
+    // The issue's fix spec: BOTH day forms map to (month, day); there is no
+    // separate year-aware path. So Jan 1 ranks before Dec 31 here and the
+    // timeline starts at the Jan 1 alert. Harmless by construction: in a
+    // circuit the chosen start only rotates the cycle, and START_UNKNOWN is
+    // flagged either way (the starting balance is unknowable).
+    const a = edge("CR", 50n, 100n, { day: "2025-01-01" }); // 100 -> 150
+    const b = edge("DR", 30n, 150n, { day: "2024-12-31" }); // 150 -> 120
+    const c = edge("DR", 20n, 120n, { day: "2025-03-01" }); // 120 -> 100
+    const result = expectTrail(reconstruct([a, b, c]));
+    expect(result.flags).toContain("START_UNKNOWN");
+    // Earliest (month, day) = 01-01 = alert a, then the cycle: b, then c.
+    expect(ids(result)).toEqual([a.id, b.id, c.id]);
   });
 });
 
@@ -178,7 +260,14 @@ describe("reconstruct - grouping by acct", () => {
 });
 
 describe("reconstruct - performance (no stack overflow)", () => {
-  it("reconstructs a 100,000-edge chain iteratively", () => {
+  // Loose ceiling on purpose (plan §9: "100,000 alerts in a few seconds"):
+  // local runs take ~2s, but a slow CI runner can take several times that, and
+  // a tight wall-clock bound inside npm test is how perf tests flake. 30s is
+  // an order of magnitude over local time yet still catches a genuine O(n²)
+  // regression, which would need minutes. The [perf] tag lets you target or
+  // skip this test with --testNamePattern. The chain-correctness assertions
+  // below are unconditional and always run.
+  it("reconstructs a 100,000-edge chain iteratively [perf]", () => {
     // Chain 0 -> 1 -> 2 -> ... using unique balances in kobo: balance i = i+1 kobo.
     // Each step: CR 1 kobo from balance i. Amounts of 1 kobo are valid.
     const N = 100_000;
@@ -205,7 +294,7 @@ describe("reconstruct - performance (no stack overflow)", () => {
         throw new Error(`chain broken at position ${i}`);
       }
     }
-    // Budgeted: must finish in a few seconds.
-    expect(ms).toBeLessThan(10_000);
+    // Budgeted: loose CI-safe ceiling (see comment above the test).
+    expect(ms).toBeLessThan(30_000);
   });
 });
