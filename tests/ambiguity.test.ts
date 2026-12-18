@@ -30,11 +30,16 @@ function edge(
 }
 
 /** Assert a counted result and narrow the type for the caller. */
-function expectCounted(result: ReturnType<typeof countOrderings>): AmbiguityCounted {
+function expectCounted(
+  result: ReturnType<typeof countOrderings>,
+): AmbiguityCounted {
   expect(result.kind).toBe("counted");
   if (result.kind !== "counted") throw new Error("expected a counted result");
   return result;
 }
+
+/** Options for countOrderings: cap overrides for tests of the caps themselves. */
+type CountOptions = { stepBudget?: number; maxOrderings?: number };
 
 describe("countOrderings - the named two-valid-orderings case (plan section 9)", () => {
   it("reports AMBIGUOUS for +500, -500, +500 and never picks silently", () => {
@@ -98,5 +103,140 @@ describe("countOrderings - exactly one ordering (regression guard)", () => {
     // A unique ordering is proven by the balances alone — no ts needed.
     expect(r.proven).toBe(true);
     expect(r.timeline.map((a) => a.id)).toEqual([a1.id, a2.id, a3.id]);
+  });
+});
+
+describe("countOrderings - caps and budgets (issue #12)", () => {
+  it("skips counting for groups above 5,000 edges and says so", () => {
+    // 5,001-edge unique chain: valid, but too big to analyse.
+    const big: NormalisedAlert[] = [];
+    for (let i = 0; i < 5_001; i++) big.push(edge("CR", 1n, BigInt(i)));
+    const r = countOrderings(big);
+    expect(r.kind).toBe("skipped");
+    if (r.kind === "skipped") expect(r.edges).toBe(5_001);
+    // Boundary: exactly 5,000 edges IS analysed.
+    const atCap = big.slice(0, 5_000);
+    const r2 = countOrderings(atCap);
+    expect(r2.kind).toBe("counted");
+    if (r2.kind === "counted") {
+      expect(r2.ambiguous).toBe(false);
+      expect(r2.timeline).toHaveLength(5_000);
+    }
+  });
+
+  it("reports 'at least N' without hanging when the ordering cap is hit", () => {
+    // A bubble structure with exponentially many orderings: two identical
+    // 2-loops at node 100 give 2 orderings; N of them give N! — with 8
+    // loops that is 40,320 > 1,000, so the 1,000-ordering cap must fire
+    // and the search must report a lower bound, complete=false.
+    const alerts: NormalisedAlert[] = [];
+    for (let i = 0; i < 8; i++) {
+      const up = edge("CR", BigInt(i + 1) * 2n, 100n); // 100 -> 100+2(i+1)
+      const down = edge("DR", BigInt(i + 1) * 2n, BigInt(100 + 2 * (i + 1))); // back to 100
+      alerts.push(up, down);
+    }
+    const t0 = performance.now();
+    const r = expectCounted(countOrderings(alerts));
+    const ms = performance.now() - t0;
+    expect(r.ambiguous).toBe(true);
+    expect(r.searchComplete).toBe(false); // cap hit: lower bound only
+    expect(r.orderingCount).toBe(1_000); // exactly the cap
+    expect(ms).toBeLessThan(5_000); // must not hang
+  });
+
+  it("respects the step budget: a small budget on a small graph reports 'at least N'", () => {
+    // The ordering cap is unreachable here (2 orderings total), so the ONLY
+    // way to stop early is the step budget. A budget of 5 steps cuts the
+    // 3-edge search mid-walk: the result must be a lower bound, not exact.
+    const up1 = edge("CR", 500n, 100n);
+    const down = edge("DR", 500n, 600n);
+    const up2 = edge("CR", 500n, 100n);
+    const r = expectCounted(countOrderings([up1, down, up2], { stepBudget: 5 }));
+    expect(r.searchComplete).toBe(false);
+    expect(r.orderingCount).toBeLessThanOrEqual(1);
+    expect(r.ambiguous).toBe(false); // only <=1 ordering found within budget
+    expect(r.proven).toBe(false);
+  });
+
+  it("respects the step budget on a hostile graph and still terminates", () => {
+    // A long chain with one huge fan: after the chain, the remaining
+    // balanced subgraph forces deep backtracking. 16 parallel loops at the
+    // start node give 16! orderings — the step budget (not just the
+    // ordering cap) must cut the search. Distinguish the two by making
+    // MAX_ORDERINGS unreachable within the first steps: 16! >> 1000, so
+    // either cap firing is fine — the point is termination within budget.
+    const alerts: NormalisedAlert[] = [];
+    for (let i = 0; i < 16; i++) {
+      const up = edge("CR", BigInt(i + 1) * 2n, 100n);
+      const down = edge("DR", BigInt(i + 1) * 2n, BigInt(100 + 2 * (i + 1)));
+      alerts.push(up, down);
+    }
+    const t0 = performance.now();
+    const r = expectCounted(countOrderings(alerts));
+    const ms = performance.now() - t0;
+    expect(r.ambiguous).toBe(true);
+    expect(r.searchComplete).toBe(false);
+    expect(ms).toBeLessThan(10_000);
+    // orderingCount is a lower bound at or below the cap.
+    expect(r.orderingCount).toBeLessThanOrEqual(1_000);
+  });
+});
+
+describe("countOrderings - ts/day evidence", () => {
+  it("chooses the ordering that agrees with ts and marks it proven", () => {
+    // Same two-ordering shape as the named case, but with timestamps that
+    // pin one of the two orders: up1 before down, down before up2.
+    const up1 = edge("CR", 500n, 100n, { ts: 1000 });
+    const down = edge("DR", 500n, 600n, { ts: 2000 });
+    const up2 = edge("CR", 500n, 100n, { ts: 3000 });
+    const r = expectCounted(countOrderings([up2, down, up1]));
+    expect(r.ambiguous).toBe(true);
+    expect(r.orderingCount).toBe(2);
+    // Evidence resolves it: [up1, down, up2].
+    expect(r.timeline.map((a) => a.id)).toEqual([up1.id, down.id, up2.id]);
+    expect(r.proven).toBe(true);
+    expect(r.evidence).toEqual({ kind: "ts" });
+    // AMBIGUOUS still stands: more than one balance-valid ordering exists.
+  });
+
+  it("chooses the ordering that agrees with day when only day is present", () => {
+    const up1 = edge("CR", 500n, 100n, { day: "11-01" });
+    const down = edge("DR", 500n, 600n, { day: "11-02" });
+    const up2 = edge("CR", 500n, 100n, { day: "11-03" });
+    const r = expectCounted(countOrderings([up1, down, up2]));
+    expect(r.ambiguous).toBe(true);
+    // Day is coarse: [up1, down, up2] is non-decreasing and must be chosen.
+    expect(r.timeline.map((a) => a.id)).toEqual([up1.id, down.id, up2.id]);
+    expect(r.proven).toBe(true);
+    expect(r.evidence).toEqual({ kind: "day" });
+  });
+
+  it("reports the deterministic choice as NOT proven when evidence conflicts", () => {
+    // Timestamps say up2 first — but no balance-valid ordering can put up2
+    // before down AND before up1's return... actually both orderings are
+    // [up1, down, up2] and [up2, down, up1]; ts pins up2 first. Make ts
+    // conflict with BOTH: impossible here, so instead use ts that violates
+    // the chain (down before either up), i.e. no ordering is non-decreasing.
+    const up1 = edge("CR", 500n, 100n, { ts: 2000 });
+    const down = edge("DR", 500n, 600n, { ts: 1000 }); // down earliest: no valid ordering agrees
+    const up2 = edge("CR", 500n, 100n, { ts: 3000 });
+    const r = expectCounted(countOrderings([up1, down, up2]));
+    expect(r.ambiguous).toBe(true);
+    expect(r.proven).toBe(false);
+    // Falls back to the deterministic choice: out-edge input order.
+    const order = r.timeline.map((a) => a.id);
+    expect([[up1.id, down.id, up2.id], [up2.id, down.id, up1.id]]).toContainEqual(order);
+  });
+
+  it("does not use ts evidence when only SOME alerts have it", () => {
+    // Mixed: up2 has ts, others do not. Evidence must be ignored (mixing
+    // timestamped and untimestamped alerts ranks incomparable keys).
+    const up1 = edge("CR", 500n, 100n);
+    const down = edge("DR", 500n, 600n);
+    const up2 = edge("CR", 500n, 100n, { ts: 3000 });
+    const r = expectCounted(countOrderings([up1, down, up2]));
+    expect(r.ambiguous).toBe(true);
+    expect(r.evidence).toEqual({ kind: "none" });
+    expect(r.proven).toBe(false);
   });
 });

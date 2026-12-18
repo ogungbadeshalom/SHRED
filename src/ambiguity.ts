@@ -67,15 +67,26 @@ export type AmbiguitySkipped = {
 
 export type AmbiguityResult = AmbiguityCounted | AmbiguitySkipped;
 
+/** Tunable caps. Production callers use the defaults; tests may tighten them. */
+export type AmbiguityOptions = {
+  /** Override the default step budget (STEP_BUDGET). */
+  stepBudget?: number;
+  /** Override the default ordering cap (MAX_ORDERINGS). */
+  maxOrderings?: number;
+};
+
 /**
  * Cap check first (issue #12): only groups of at most MAX_AMBIGUITY_EDGES
  * edges are analysed; bigger groups return skipped and say so.
  */
-export function countOrderings(alerts: readonly NormalisedAlert[]): AmbiguityResult {
+export function countOrderings(
+  alerts: readonly NormalisedAlert[],
+  options: AmbiguityOptions = {},
+): AmbiguityResult {
   if (alerts.length > MAX_AMBIGUITY_EDGES) {
     return { kind: "skipped", edges: alerts.length };
   }
-  return countOrderingsBounded(alerts);
+  return countOrderingsBounded(alerts, options);
 }
 
 // ---------------------------------------------------------------------------
@@ -99,6 +110,8 @@ function searchOrderings(
   alerts: readonly NormalisedAlert[],
   graph: EdgeGraph,
   start: bigint,
+  maxOrderings: number,
+  stepBudget: number,
 ): { firstOrdering: number[]; count: number; complete: boolean } {
   const { outAdj } = graph;
   const used = new Uint8Array(alerts.length);
@@ -112,7 +125,7 @@ function searchOrderings(
 
   while (stack.length > 0) {
     steps++;
-    if (steps > STEP_BUDGET) {
+    if (steps > stepBudget) {
       complete = false;
       break;
     }
@@ -143,7 +156,7 @@ function searchOrderings(
         if (path.length === alerts.length) {
           count += 1;
           if (firstOrdering === undefined) firstOrdering = path.slice();
-          if (count >= MAX_ORDERINGS) {
+          if (count >= maxOrderings) {
             complete = false;
             path.pop();
             used[ei] = 0;
@@ -320,6 +333,7 @@ function findAgreeing(
   graph: EdgeGraph,
   start: bigint,
   evidence: Evidence,
+  stepBudget: number,
 ): NormalisedAlert[] | undefined {
   const keys = new Int64Keys(alerts, evidence);
 
@@ -331,7 +345,7 @@ function findAgreeing(
 
   while (stack.length > 0 && found === undefined) {
     steps++;
-    if (steps > STEP_BUDGET) break;
+    if (steps > stepBudget) break;
     const frame = stack[stack.length - 1] as Frame;
     const outs = graph.outAdj.get(frame.node);
 
@@ -389,7 +403,12 @@ class Int64Keys {
 // Top-level analysis for one account group.
 // ---------------------------------------------------------------------------
 
-function countOrderingsBounded(alerts: readonly NormalisedAlert[]): AmbiguityResult {
+function countOrderingsBounded(
+  alerts: readonly NormalisedAlert[],
+  options: AmbiguityOptions = {},
+): AmbiguityResult {
+  const maxOrderings = options.maxOrderings ?? MAX_ORDERINGS;
+  const stepBudget = options.stepBudget ?? STEP_BUDGET;
   if (alerts.length === 0) {
     return {
       kind: "counted",
@@ -418,15 +437,17 @@ function countOrderingsBounded(alerts: readonly NormalisedAlert[]): AmbiguityRes
     };
   }
 
-  const search = searchOrderings(alerts, graph, startChoice.start);
+  const search = searchOrderings(alerts, graph, startChoice.start, maxOrderings, stepBudget);
 
   // ---- Choose the ordering to report --------------------------------------
   const evidence = pickEvidence(alerts);
   let timeline: NormalisedAlert[];
   let proven: boolean;
 
-  if (search.count === 1) {
-    // Unique: the balances alone prove this order.
+  if (search.count === 1 && search.complete) {
+    // Unique AND fully explored: the balances alone prove this order.
+    // (count===1 with complete=false means the caps cut the search before
+    // a second ordering could be found — uniqueness is NOT proven.)
     timeline = search.firstOrdering.map((i) => alerts[i] as NormalisedAlert);
     proven = true;
   } else if (evidence.kind === "none") {
@@ -434,7 +455,7 @@ function countOrderingsBounded(alerts: readonly NormalisedAlert[]): AmbiguityRes
     timeline = search.firstOrdering.map((i) => alerts[i] as NormalisedAlert);
     proven = false;
   } else {
-    const agreed = findAgreeing(alerts, graph, startChoice.start, evidence);
+    const agreed = findAgreeing(alerts, graph, startChoice.start, evidence, stepBudget);
     if (agreed) {
       timeline = agreed;
       proven = true; // the reported order agrees with the available evidence
