@@ -1,0 +1,14 @@
+﻿
+> shred@0.1.0 test
+> vitest run
+
+
+ RUN  v4.1.12 C:/Users/NEW USER/.codeden/wt/shred/9e815ef5
+
+
+ Test Files  10 passed (10)
+      Tests  140 passed (140)
+   Start at  21:13:29
+   Duration  28.21s (transform 568ms, setup 0ms, import 1.26s, tests 36.22s, environment 37ms)
+
+
