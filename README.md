@@ -21,6 +21,23 @@ npx tsx src/cli.ts - < alerts.txt               # stdin
 
 Exit codes: `0` when the input was processed (the run's status — COMPLETE, GAPS, AMBIGUOUS, INVALID — is shown in the report), `2` for bad usage or unreadable input. Malformed lines never stop the run — they are listed with line numbers. Planned (backlog #7): `--strict` to exit `1` unless COMPLETE, and `--json` machine-readable output — not available yet.
 
+### Bank-style text alerts: the profile format
+
+Plain format is the default. For bank-style text alerts, `--profile` selects a JSON regex profile with named groups:
+
+```sh
+npx tsx src/cli.ts alerts.txt --profile profiles/examplebank.json
+npx tsx src/cli.ts alerts.txt --profile profiles/examplebank.json --year 2026
+```
+
+`profiles/examplebank.json` is the one shipped synthetic profile (a fictitious bank; no real format is encoded). It matches lines like:
+
+```
+ExampleBank: Credit NGN 25,000.00 to acct ***1234 on 03/11 by transfer. Bal NGN 61,240.50.
+```
+
+The profile's regex captures the direction word (`Credit`/`Debit` → `CR`/`DR`), the amount and the balance — both parsed by the exact same money rules as the plain format (commas, `NGN`/`N`/`₦` prefixes, typed rejections) — plus optional `acct`, `ref`, and a `day`/`month` date. A date without a year is never guessed: without `--year` it stays a coarse day-of-year key and the report warns (and warns again if the span could cross a year end); with `--year 2026` it resolves to a real date. Bad profile files — malformed JSON, a pattern that does not compile, missing required named groups — are typed errors that exit 2 with a clear message, never a stack trace.
+
 ## Before / after
 
 Input — one fortnight of a fictitious account, alerts in arrival order, meaning hidden by the shuffle (`demo/sample-alerts.txt`):
@@ -78,6 +95,7 @@ Every claim above has a test; `npm test` runs the whole suite (one spec file per
 - **Reconstruction** — shuffled input with unique balances recovers the exact original order; circuits flag `START_UNKNOWN`; interleaved accounts (`acct` tags) are separated, never merged; a 100,000-edge chain reconstructs in seconds (`tests/reconstruct.test.ts`).
 - **The CLI** — stdin via `-`, per-line errors with line numbers alongside good lines, exit codes 0/1/2, and no stack trace ever (`tests/cli.test.ts`).
 - **The README itself** — every quick-start command is executed as a real subprocess and its exit code checked against this page, so documented commands cannot drift from the CLI (`tests/readme.test.ts`).
+- **Profile format** — `Credit`/`Debit` mapping via `directionWords`, amounts with commas and `₦`/`NGN` prefixes through the same money rules, optional `acct`/`ref`/`day`/`month` absent or present, malformed profile text lines listed by line number, half and out-of-range dates rejected, bad profile JSON / missing named groups / uncompilable patterns exiting 2, `--year` resolving coarse dates, year-end warnings, and the ExampleBank demo reconstructing identically to the plain demo (`tests/profile.test.ts`, `tests/parse.profile.test.ts`, `tests/cli.profile.test.ts`).
 - **Property tests** — fixed-seed fast-check: order recovery under seeded shuffles, conservation of money across deleted alerts and gaps, duplicate cleanup, and parser fuzzing (`tests/*.property.test.ts`).
 
 ## What Shred does not do

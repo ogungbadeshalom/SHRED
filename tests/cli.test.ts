@@ -1,9 +1,18 @@
-﻿import { describe, it, expect } from "vitest";
+﻿import { describe, it, expect, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// Each CLI test spawns real `node --import tsx` subprocesses, and tsx cold
+// start costs 1.0-2.0s per spawn on the dev machine (measured, issue #29) —
+// the two-spawn overdraft test can reach ~5.7s when vitest's parallel forks
+// contend with those children on a 4-core box, tripping the default 5s
+// per-test timeout. Scope a generous 30s timeout to THIS FILE ONLY so the
+// default stays sharp for pure tests. A genuinely hung CLI is still bounded
+// by spawnSync's own 60s child timeout below.
+vi.setConfig({ testTimeout: 30_000 });
 
 // The CLI is exercised as a real subprocess (tsx), because exit codes and
 // stderr discipline are the contract: bad input must exit 2 with a clear
@@ -26,6 +35,9 @@ function run(args: string[], stdin?: string): {
     input: stdin,
     timeout: 60_000,
     windowsHide: true,
+    // The 100k-edge performance test prints a 100k-line timeline (~6 MB);
+    // the default 1 MB buffer would SIGTERM the child mid-report.
+    maxBuffer: 32 * 1024 * 1024,
   });
   return {
     status: res.status ?? -1,
@@ -157,4 +169,100 @@ describe("cli - overdraft flag", () => {
     expect(withoutFlag.stdout).toContain("NEGATIVE_BALANCE");
     expect(withoutFlag.stdout).toContain("line 1");
   });
+});
+
+describe("cli - ambiguity reporting (issue #12)", () => {
+  const AMBIGUOUS_DEMO = fileURLToPath(new URL("../demo/ambiguous-alerts.txt", import.meta.url));
+
+  it("flags AMBIGUOUS for the demo ambiguous file with the divergence shown", () => {
+    const { status, stdout } = run([AMBIGUOUS_DEMO]);
+    expect(status).toBe(0);
+    expect(stdout).toContain("Status: AMBIGUOUS");
+    expect(stdout).toMatch(/valid orderings fit this data/);
+    expect(stdout).toMatch(/First divergence: position \d+/);
+    expect(stdout).toContain("NOT proven");
+  });
+
+  it("flags AMBIGUOUS for the two-valid-orderings input and shows the divergence", () => {
+    // Two CR alerts share balances 100.00 -> 600.00; either can go first.
+    // Distinct refs keep dedupe from flagging them as possible duplicates.
+    const input = [
+      "CR 500.00 600.00 ref=UP1",
+      "DR 500.00 100.00 ref=DOWN",
+      "CR 500.00 600.00 ref=UP2",
+      "",
+    ].join("\n");
+    const { status, stdout, stderr } = run(["-"], input);
+    expect(status).toBe(0);
+    expect(stderr).toBe("");
+    expect(stdout).toContain("Status: AMBIGUOUS");
+    expect(stdout).toContain("AMBIGUOUS");
+    // The divergence note names the first position and both alerts.
+    expect(stdout).toMatch(/position 1\b/s);
+    expect(stdout).toMatch(/a1 vs a3/s); // the two CR alerts are the alternatives
+    // A full timeline is still shown (one of the valid orderings).
+    expect(stdout).toContain("Rebuilt timeline");
+    // And it says the pick is not proven.
+    expect(stdout).toMatch(/not proven|not PROVEN|not proven by the data/is);
+  });
+
+  it("shows GAPS and AMBIGUOUS together with GAPS as the headline", () => {
+    // Two account groups: an ambiguous untagged pair, plus a gappy acct=1111
+    // group (a break in the chain). The headline must be GAPS; AMBIGUOUS
+    // must still be shown for the group where it was found.
+    const input = [
+      "CR 500.00 600.00", // untagged group: two valid orderings
+      "DR 500.00 100.00",
+      "CR 500.00 600.00",
+      "CR 10.00 100.50 acct=1111", // acct group: 100.50 -> 110.50 -> 120.50
+      "CR 10.00 120.50 acct=1111", // disconnected from the first: GAPS
+      "",
+    ].join("\n");
+    const { status, stdout } = run(["-"], input);
+    expect(status).toBe(0);
+    expect(stdout).toMatch(/Status: GAPS/); // headline priority
+    expect(stdout).toContain("AMBIGUOUS"); // second flag still shown
+    // Both groups' diagnoses appear in the report.
+    expect(stdout).toContain("Timeline 1");
+    expect(stdout).toContain("Group 2");
+  });
+
+  it("does not flag AMBIGUOUS for the unique demo file", () => {
+    const { status, stdout } = run([DEMO]);
+    expect(status).toBe(0);
+    expect(stdout).toContain("Status: COMPLETE");
+    expect(stdout).not.toContain("AMBIGUOUS");
+  });
+
+  it("says counting was skipped for a group over 5,000 edges", () => {
+    // 6,001-edge unique chain — valid but above the counting cap. Alert i
+    // moves balance (i+1) -> (i+2) in naira; the chain starts at 1.00.
+    const lines: string[] = [];
+    for (let i = 0; i <= 6_000; i++) {
+      lines.push(`CR 1.00 ${(i + 2).toFixed(2)}`);
+    }
+    const input = lines.join("\n") + "\n";
+    const { status, stdout } = run(["-"], input);
+    expect(status).toBe(0);
+    expect(stdout).toContain("COMPLETE"); // trail exists
+    expect(stdout).toMatch(/6,001 alert|skipped|too many alerts?/is);
+  }, 120_000);
+
+  it("reconstructs 100,000 edges in seconds and skips counting above the cap", () => {
+    // Acceptance criterion: a 100,000-edge input must not degrade to
+    // minutes. The chain is unique, so reconstruction is O(E); counting is
+    // skipped (100k > 5,000) — the report says so instead of hanging.
+    const lines: string[] = [];
+    for (let i = 0; i < 100_000; i++) {
+      lines.push(`CR 1.00 ${(i + 2).toFixed(2)}`);
+    }
+    const input = lines.join("\n") + "\n";
+    const t0 = performance.now();
+    const { status, stdout } = run(["-"], input);
+    const ms = performance.now() - t0;
+    expect(status).toBe(0);
+    expect(stdout).toContain("COMPLETE");
+    expect(stdout).toMatch(/skipped|too many alerts?/i);
+    expect(ms).toBeLessThan(30_000); // a few seconds, not minutes
+  }, 60_000);
 });

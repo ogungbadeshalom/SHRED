@@ -50,17 +50,19 @@ export function groupByAcct(
 type Degrees = { out: number; in: number };
 
 /**
- * Reconstruct one account group (Steps 1–2). Pure and deterministic.
- * An empty group is trivially a (complete, empty) trail.
+ * The alert multigraph (plan section 7, Step 1): nodes are balances (bigint),
+ * edges are the alerts themselves. Adjacency holds edge indices so parallel
+ * edges (identical balances, different alerts) stay distinct. Shared with
+ * ambiguity.ts, which re-analyses the same graph to count orderings.
  */
-export function reconstruct(alerts: readonly NormalisedAlert[]): ReconstructResult {
-  if (alerts.length === 0) {
-    return { kind: "trail", timeline: [], flags: [] };
-  }
+export type EdgeGraph = {
+  outAdj: Map<bigint, number[]>;
+  inCount: Map<bigint, number>;
+  nodes: Set<bigint>;
+};
 
-  // ---- Step 1: build the graph and degrees -------------------------------
-  // Nodes are balances (bigint). Edges are the alerts themselves; we keep
-  // adjacency as arrays of edge indices so parallel edges stay distinct.
+/** Build the edge graph and in/out degree tables for one account group. */
+export function buildGraph(alerts: readonly NormalisedAlert[]): EdgeGraph {
   const outAdj = new Map<bigint, number[]>();
   const inCount = new Map<bigint, number>();
   for (let i = 0; i < alerts.length; i++) {
@@ -70,17 +72,29 @@ export function reconstruct(alerts: readonly NormalisedAlert[]): ReconstructResu
     else outAdj.set(a.balanceBefore, [i]);
     inCount.set(a.balanceAfter, (inCount.get(a.balanceAfter) ?? 0) + 1);
   }
-
-  const degree = (v: bigint): number => (outAdj.get(v)?.length ?? 0) - (inCount.get(v) ?? 0);
-
-  // ---- Step 2: does a single Eulerian trail exist? ------------------------
-  let startNode: bigint | undefined; // the d=+1 node, when present
-  let endNode: bigint | undefined; // the d=-1 node, when present
-  let extraEndpoints = false;
   const nodes = new Set<bigint>();
   for (const v of outAdj.keys()) nodes.add(v);
   for (const v of inCount.keys()) nodes.add(v);
-  for (const v of nodes) {
+  return { outAdj, inCount, nodes };
+}
+
+/**
+ * Step 2 as a standalone check: does a single Eulerian trail exist, and where
+ * does it start? Returns the deterministic start node (the d=+1 node for an
+ * open trail; the circuit rule for a circuit, with START_UNKNOWN raised).
+ * Shared with ambiguity.ts so both modules answer existence identically.
+ */
+export function eulerianStart(
+  alerts: readonly NormalisedAlert[],
+  graph: EdgeGraph,
+): { ok: true; start: bigint; circuit: boolean; flags: ReconstructFlag[] } | { ok: false; reason: string } {
+  const degree = (v: bigint): number =>
+    (graph.outAdj.get(v)?.length ?? 0) - (graph.inCount.get(v) ?? 0);
+
+  let startNode: bigint | undefined; // the d=+1 node, when present
+  let endNode: bigint | undefined; // the d=-1 node, when present
+  let extraEndpoints = false;
+  for (const v of graph.nodes) {
     const d = degree(v);
     if (d === 1) {
       if (startNode !== undefined) extraEndpoints = true;
@@ -97,10 +111,7 @@ export function reconstruct(alerts: readonly NormalisedAlert[]): ReconstructResu
   const openTrail = startNode !== undefined && endNode !== undefined;
   const circuit = startNode === undefined && endNode === undefined;
   if (extraEndpoints || (!openTrail && !circuit)) {
-    return {
-      kind: "no_trail",
-      reason: "balances do not chain into one continuous history (alerts are missing)",
-    };
+    return { ok: false, reason: "balances do not chain into one continuous history (alerts are missing)" };
   }
 
   // All edges must be connected. Undirected BFS from the first edge's node;
@@ -130,22 +141,42 @@ export function reconstruct(alerts: readonly NormalisedAlert[]): ReconstructResu
   for (const a of alerts) {
     if (!seen.has(a.balanceBefore) || !seen.has(a.balanceAfter)) {
       return {
-        kind: "no_trail",
+        ok: false,
         reason: "balances form separate, unconnected histories (alerts are missing between them)",
       };
     }
   }
 
-  // ---- Choose the start node ----------------------------------------------
-  const flags: ReconstructFlag[] = [];
-  let start: bigint;
   if (openTrail) {
-    start = startNode as bigint;
-  } else {
-    // Circuit: the balance the account started from is unknowable, so say so.
-    flags.push("START_UNKNOWN");
-    start = circuitStartNode(alerts, nodes);
+    return { ok: true, start: startNode as bigint, circuit: false, flags: [] };
   }
+  // Circuit: the balance the account started from is unknowable, so say so.
+  return {
+    ok: true,
+    start: circuitStartNode(alerts, graph.nodes),
+    circuit: true,
+    flags: ["START_UNKNOWN"],
+  };
+}
+
+/**
+ * Reconstruct one account group (Steps 1–2). Pure and deterministic.
+ * An empty group is trivially a (complete, empty) trail.
+ */
+export function reconstruct(alerts: readonly NormalisedAlert[]): ReconstructResult {
+  if (alerts.length === 0) {
+    return { kind: "trail", timeline: [], flags: [] };
+  }
+
+  // ---- Steps 1–2: graph, degrees, existence, deterministic start ----------
+  const graph = buildGraph(alerts);
+  const { outAdj } = graph;
+  const startChoice = eulerianStart(alerts, graph);
+  if (!startChoice.ok) {
+    return { kind: "no_trail", reason: startChoice.reason };
+  }
+  const start = startChoice.start;
+  const flags = startChoice.flags;
 
   // ---- Hierholzer, iterative ----------------------------------------------
   // Edge-index stack frames: (node, edge used to enter that node). When a node

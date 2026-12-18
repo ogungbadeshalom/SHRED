@@ -1,0 +1,20 @@
+{
+  "name": "ExampleBank",
+  "pattern": "^ExampleBank:\\s+(?<direction>Credit|Debit)\\s+(?<amount>(?:NGN|N|\\u20a6)?\\s*[0-9][0-9,.]*)\\s+(?:to\\s+acct\\s+(?<acct>\\*{3}\\d{4})\\s+)?(?:on\\s+(?<day>\\d{2})/(?<month>\\d{2})\\s+)?(?:by\\s+(?<ref>\\w+)\\.\\s+)?Bal\\s+(?<balance>(?:NGN|N|\\u20a6)?\\s*[0-9][0-9,.]*)\\.$",
+  "flags": "i",
+  "_doc": "SYNTHETIC sample profile for a fictitious bank (plan rule 9: no real bank formats). Matches lines like: ExampleBank: Credit NGN 25,000.00 to acct ***1234 on 03/11 by transfer. Bal NGN 61,240.50.",
+  "_notes": {
+    "required_named_groups": {
+      "direction": "the credit/debit word; mapped by directionWords (Credit->CR, Debit->DR)",
+      "amount": "the transaction amount; parsed by the same money rules as the plain format (commas, NGN/N/₦ prefixes, max 2 decimals, typed rejections)",
+      "balance": "the balance after the transaction; same money rules"
+    },
+    "optional_named_groups": {
+      "acct": "account tag as printed, e.g. ***1234",
+      "day": "day of month, 2 digits; dates are DD/MM (day group before month group) - a date without a year is NEVER guessed: pass --year YYYY to resolve, otherwise it stays a coarse day-of-year key and the report warns",
+      "month": "month, 2 digits; must appear whenever day appears",
+      "ref": "narrative word after 'by', e.g. transfer"
+    },
+    "reusing": "amount/balance go straight to parseKobo, so every money rule and typed rejection carries over unchanged"
+  }
+}
