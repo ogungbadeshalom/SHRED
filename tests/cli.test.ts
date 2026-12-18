@@ -95,6 +95,17 @@ describe("cli - bad usage and unreadable input (exit 2)", () => {
     expect(stdout).toContain("line");
     expect(stderr).toBe("");
   });
+
+  it("does not claim COMPLETE when alerts were dropped", () => {
+    // Plan section 8 priority: INVALID > GAPS > AMBIGUOUS > COMPLETE —
+    // dropped alerts mean not COMPLETE. Two malformed lines must not produce
+    // "Dropped: 2 ... Status: COMPLETE" on one line.
+    const { status, stdout } = run(["-"], "garbage one\n%%% garbage two\nCR 1.00 2.00\n");
+    expect(status).toBe(0);
+    expect(stdout).toContain("Dropped: 2");
+    expect(stdout).not.toContain("COMPLETE");
+    expect(stdout).toContain("INVALID");
+  });
 });
 
 describe("cli - duplicates in the report", () => {

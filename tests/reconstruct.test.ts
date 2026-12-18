@@ -155,6 +155,29 @@ describe("reconstruct - circuit (all d=0)", () => {
     expect(result.flags).toContain("START_UNKNOWN");
     expect(ids(result)).toEqual([b.id, c.id, a.id]);
   });
+
+  it("compares mixed day forms chronologically, never as raw strings", () => {
+    // "09-30" < "2025-01-01" character-wise, but Jan 1 2025 is ten months
+    // earlier than (a yearless) Sep 30. Both forms must map to their
+    // (month, day) for ordering. Circuit: 100 -> 150 -> 120 -> 100.
+    const a = edge("CR", 50n, 100n, { day: "09-30" }); // 100 -> 150
+    const b = edge("DR", 30n, 150n, { day: "2025-01-01" }); // 150 -> 120
+    const c = edge("DR", 20n, 120n, { day: "2025-06-15" }); // 120 -> 100
+    const result = expectTrail(reconstruct([c, a, b]));
+    expect(result.flags).toContain("START_UNKNOWN");
+    // Earliest month/day = 01-01 = alert b, then c (06-15), then a (09-30).
+    expect(ids(result)).toEqual([b.id, c.id, a.id]);
+  });
+
+  it("still honours the year when every day is a full YYYY-MM-DD", () => {
+    // With all-full dates the year is usable: Dec 2024 is earlier than Jan 2025.
+    const a = edge("CR", 50n, 100n, { day: "2025-01-01" }); // 100 -> 150
+    const b = edge("DR", 30n, 150n, { day: "2024-12-31" }); // 150 -> 120
+    const c = edge("DR", 20n, 120n, { day: "2025-03-01" }); // 120 -> 100
+    const result = expectTrail(reconstruct([a, b, c]));
+    expect(result.flags).toContain("START_UNKNOWN");
+    expect(ids(result)).toEqual([b.id, c.id, a.id]);
+  });
 });
 
 describe("reconstruct - grouping by acct", () => {
