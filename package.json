@@ -9,9 +9,10 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "demo": "tsx src/demo.ts"
+    "demo": "tsx src/cli.ts demo/sample-alerts.txt"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "fast-check": "^4.5.5",
     "tsx": "^4.21.1",
     "typescript": "^5.9.3",

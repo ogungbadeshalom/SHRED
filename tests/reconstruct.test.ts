@@ -1,0 +1,211 @@
+import { describe, it, expect } from "vitest";
+import { normalise } from "../src/normalise.js";
+import { reconstruct, groupByAcct } from "../src/reconstruct.js";
+import type { NormalisedAlert } from "../src/normalise.js";
+import type { TrailResult } from "../src/reconstruct.js";
+
+// Build normalised alerts directly: (before) --signed--> (after).
+// CR: after = before + amount. DR: after = before - amount.
+let nextLine = 1;
+function edge(
+  direction: "CR" | "DR",
+  amountKobo: bigint,
+  balanceBeforeKobo: bigint,
+  extra?: { ts?: number; day?: string; acct?: string },
+): NormalisedAlert {
+  const balanceAfter =
+    direction === "CR" ? balanceBeforeKobo + amountKobo : balanceBeforeKobo - amountKobo;
+  const line = nextLine++;
+  const a: NormalisedAlert = {
+    id: `a${line}`, // unique per alert so id checks are meaningful
+    line,
+    direction,
+    amount: amountKobo,
+    balanceAfter,
+    balanceBefore: balanceBeforeKobo,
+    raw: "",
+  };
+  if (extra?.ts !== undefined) a.ts = extra.ts;
+  if (extra?.day !== undefined) a.day = extra.day;
+  if (extra?.acct !== undefined) a.acct = extra.acct;
+  return a;
+}
+
+/** Shorthand: ids in the expected timeline, e.g. ["a3", "a1", "a2"]. */
+function ids(result: TrailResult): string[] {
+  return result.timeline.map((e) => e.id);
+}
+
+/** Assert a trail and narrow the type for the caller. */
+function expectTrail(result: ReturnType<typeof reconstruct>): TrailResult {
+  expect(result.kind).toBe("trail");
+  if (result.kind !== "trail") throw new Error("expected a trail");
+  return result;
+}
+
+describe("reconstruct - single trail from shuffled input", () => {
+  it("recovers the true order of a shuffled history with unique balances", () => {
+    // True history: 100 --+50--> 150 --+20--> 170 --(-30)--> 140 --+10--> 150? no,
+    // unique balances required. Use: 100 -> 150 -> 170 -> 140 -> 190.
+    const trueOrder = [
+      edge("CR", 50n, 100n), // 100 -> 150
+      edge("CR", 20n, 150n), // 150 -> 170
+      edge("DR", 30n, 170n), // 170 -> 140
+      edge("CR", 50n, 140n), // 140 -> 190
+    ];
+    const shuffled = [trueOrder[2]!, trueOrder[0]!, trueOrder[3]!, trueOrder[1]!];
+    const result = expectTrail(reconstruct(shuffled));
+    expect(ids(result)).toEqual(trueOrder.map((e) => e.id));
+    expect(result.flags).toEqual([]); // open trail, no START_UNKNOWN
+  });
+
+  it("orders a two-edge chain with a shared middle balance", () => {
+    const first = edge("CR", 10n, 100n); // 100 -> 110
+    const second = edge("CR", 10n, 110n); // 110 -> 120
+    const result = expectTrail(reconstruct([second, first]));
+    expect(ids(result)).toEqual([first.id, second.id]);
+  });
+
+  it("handles a single alert", () => {
+    const solo = edge("CR", 5n, 100n);
+    const result = expectTrail(reconstruct([solo]));
+    expect(ids(result)).toEqual([solo.id]);
+    expect(result.flags).toEqual([]);
+  });
+
+  it("keeps legitimate repeated edges (same balances twice) as distinct trail steps", () => {
+    // +500, -500, +500: two identical edges 100->600. Not duplicates; both must appear.
+    const e1 = edge("CR", 500n, 100n); // 100 -> 600
+    const e2 = edge("DR", 500n, 600n); // 600 -> 100
+    const e3 = edge("CR", 500n, 100n); // 100 -> 600 again
+    const result = expectTrail(reconstruct([e3, e1, e2]));
+    const out = ids(result);
+    expect(out).toHaveLength(3);
+    expect(new Set(out).size).toBe(3); // every alert used exactly once
+    expect(out[0]).toBe(e3.id); // 100 -> 600 must go first (only out-edge at 100)
+    // consecutive balances must chain: 100->600->100->600
+    expect(result.timeline[0]!.balanceAfter).toBe(result.timeline[1]!.balanceBefore);
+    expect(result.timeline[1]!.balanceAfter).toBe(result.timeline[2]!.balanceBefore);
+  });
+});
+
+describe("reconstruct - no single trail", () => {
+  it("rejects a disconnected graph", () => {
+    const comp1 = edge("CR", 10n, 100n); // 100 -> 110
+    const comp2 = edge("CR", 10n, 500n); // 500 -> 510
+    const result = reconstruct([comp1, comp2]);
+    expect(result.kind).toBe("no_trail");
+  });
+
+  it("rejects two nodes with d=+1 (two starts)", () => {
+    // 100->110 and 200->210: each component is an open trail, so two +1 nodes.
+    const a = edge("CR", 10n, 100n);
+    const b = edge("CR", 10n, 200n);
+    const result = reconstruct([a, b]);
+    // Disconnected AND two +1 nodes; either way, not a single trail.
+    expect(result.kind).toBe("no_trail");
+  });
+
+  it("rejects a graph where degrees are impossible (two -1, no +1)", () => {
+    // Two edges INTO one node from... need unique balances. 100->110, 120->110:
+    // node 110 has in=2 out=0 (d=-2), nodes 100 and 120 have d=+1 each. Two +1s.
+    const a = edge("CR", 10n, 100n);
+    const b = edge("CR", 10n, 120n); // both end at 110? no: b ends at 130.
+    // Construct properly: 100->110 and 120->110 means second edge is CR 10 from 120 -> 130, not 110.
+    // Instead: DR edges arriving at 110: 120 --(-10)--> 110 and 100 --(-10)--> 110.
+    const in1 = edge("DR", 10n, 120n); // 120 -> 110
+    const in2 = edge("DR", 10n, 100n); // 100 -> 110
+    const result = reconstruct([in1, in2]);
+    // Nodes: 110 (d=-2), 120 (+1), 100 (+1): two +1s -> no single trail.
+    expect(result.kind).toBe("no_trail");
+  });
+});
+
+describe("reconstruct - circuit (all d=0)", () => {
+  it("flags START_UNKNOWN and starts at the earliest-ts alert when ts present", () => {
+    // Circuit: 100 -> 150 -> 120 -> 100.
+    const a = edge("CR", 50n, 100n, { ts: 3000 }); // 100 -> 150
+    const b = edge("DR", 30n, 150n, { ts: 1000 }); // 150 -> 120
+    const c = edge("DR", 20n, 120n, { ts: 2000 }); // 120 -> 100
+    const shuffled = [c, a, b];
+    const result = expectTrail(reconstruct(shuffled));
+    expect(result.flags).toContain("START_UNKNOWN");
+    // Earliest ts = 1000 = alert b (150 -> 120).
+    expect(ids(result)).toEqual([b.id, c.id, a.id]);
+  });
+
+  it("starts at the smallest balance node when no ts or day exists", () => {
+    // Circuit: 500 -> 700 -> 300 -> 500. Smallest node is 300.
+    const a = edge("CR", 200n, 500n); // 500 -> 700
+    const b = edge("DR", 400n, 700n); // 700 -> 300
+    const c2 = edge("CR", 200n, 300n); // 300 -> 500
+    const result = expectTrail(reconstruct([a, b, c2]));
+    expect(result.flags).toContain("START_UNKNOWN");
+    // Start at smallest balance (300) => c2 first, then a, then b.
+    expect(ids(result)).toEqual([c2.id, a.id, b.id]);
+  });
+
+  it("starts at the earliest day when only day (no ts) is present", () => {
+    // Circuit: 100 -> 150 -> 120 -> 100 with day keys.
+    const a = edge("CR", 50n, 100n, { day: "11-03" }); // 100 -> 150
+    const b = edge("DR", 30n, 150n, { day: "11-01" }); // 150 -> 120
+    const c = edge("DR", 20n, 120n, { day: "11-02" }); // 120 -> 100
+    // Smallest balance node is 100 (alert a's start), but earliest day is 11-01 (b).
+    const result = expectTrail(reconstruct([c, a, b]));
+    expect(result.flags).toContain("START_UNKNOWN");
+    expect(ids(result)).toEqual([b.id, c.id, a.id]);
+  });
+});
+
+describe("reconstruct - grouping by acct", () => {
+  it("separates two interleaved accounts into distinct groups", () => {
+    const acct1 = [
+      edge("CR", 50n, 100n, { acct: "1111" }),
+      edge("CR", 20n, 150n, { acct: "1111" }),
+    ];
+    const acct2 = [
+      edge("CR", 50n, 900n, { acct: "2222" }),
+      edge("CR", 20n, 950n, { acct: "2222" }),
+    ];
+    const untagged = [edge("CR", 5n, 10n)];
+    const groups = groupByAcct([...acct2, ...untagged, ...acct1]);
+    expect(groups.size).toBe(3);
+    expect(groups.get("1111")!.map((e) => e.id)).toEqual(acct1.map((e) => e.id));
+    expect(groups.get("2222")!.map((e) => e.id)).toEqual(acct2.map((e) => e.id));
+    // Untagged alerts form their own group under the undefined key.
+    expect(groups.get(undefined)).toEqual(untagged);
+  });
+});
+
+describe("reconstruct - performance (no stack overflow)", () => {
+  it("reconstructs a 100,000-edge chain iteratively", () => {
+    // Chain 0 -> 1 -> 2 -> ... using unique balances in kobo: balance i = i+1 kobo.
+    // Each step: CR 1 kobo from balance i. Amounts of 1 kobo are valid.
+    const N = 100_000;
+    const alerts: NormalisedAlert[] = [];
+    for (let i = 0; i < N; i++) {
+      alerts.push(edge("CR", 1n, BigInt(i)));
+    }
+    // Shuffle deterministically (no Math.random): reverse then interleave.
+    const shuffled = alerts
+      .slice()
+      .sort((x, y) => (x.line % 7) - (y.line % 7) || x.line - y.line);
+    const t0 = performance.now();
+    const result = expectTrail(reconstruct(shuffled));
+    const ms = performance.now() - t0;
+    expect(result.timeline).toHaveLength(N);
+    // First alert: balance 0 -> 1; last: 99999 -> 100000.
+    expect(result.timeline[0]!.balanceBefore).toBe(0n);
+    expect(result.timeline[N - 1]!.balanceAfter).toBe(BigInt(N));
+    // Every balance chains: after[i] === before[i+1].
+    for (let i = 0; i + 1 < N; i += 1) {
+      const here = result.timeline[i]!;
+      const next = result.timeline[i + 1]!;
+      if (here.balanceAfter !== next.balanceBefore) {
+        throw new Error(`chain broken at position ${i}`);
+      }
+    }
+    // Budgeted: must finish in a few seconds.
+    expect(ms).toBeLessThan(10_000);
+  });
+});
