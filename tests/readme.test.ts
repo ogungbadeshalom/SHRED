@@ -46,6 +46,9 @@ function quickStartCommands(): string[] {
 const EXPECTED: ReadonlyArray<{ match: RegExp; status: number }> = [
   { match: /demo\/sample-alerts\.txt/, status: 0 },
   { match: /-\s*</, status: 0 }, // `cli.ts - < file` — plain stdin, no flags
+  // Profile-format commands (## Quick start → "Bank-style text alerts").
+  // #36 × #32 merge: both verified exit 0 on the ExampleBank sample.
+  { match: /--profile/, status: 0 },
 ];
 
 // A V8 stack trace has lines like "    at foo (file.ts:1:2)".
