@@ -89,6 +89,15 @@ describe("parseText with profile - money via parseKobo", () => {
     expect(ngn.alerts[0]!.balanceAfter).toBe(200_025n);
   });
 
+  it("zero balance is legitimate (parity with plain), zero amount is not", () => {
+    const drained = parseWith("Credit 1,000 bal 0.00", p);
+    expect(drained.errors).toEqual([]);
+    expect(drained.alerts[0]!.balanceAfter).toBe(0n);
+    const zeroAmount = parseWith("Credit 0.00 bal 100", p);
+    expect(zeroAmount.alerts).toHaveLength(0);
+    expect(zeroAmount.errors[0]).toMatchObject({ line: 1, code: "ZERO" });
+  });
+
   it("typed money rejections become per-line problems with line numbers", () => {
     const cases: Array<[string, string]> = [
       ["Credit 1.999 bal 100", "TOO_MANY_DECIMALS"],

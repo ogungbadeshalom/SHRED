@@ -312,10 +312,11 @@ function profileMoney(
   profileName: string,
   line: number,
   errors: ParseProblem[],
+  allowZero: boolean,
 ): bigint | undefined {
   if (value === undefined) return undefined; // group absent this line
   try {
-    return parseKobo(value, line);
+    return parseKobo(value, line, { allowZero });
   } catch (e) {
     if (e instanceof MoneyParseError) {
       errors.push({
@@ -393,7 +394,14 @@ export function parseTextWithProfile(text: string, profile: Profile): ParseResul
 
     // Money: parseKobo does all the rules; rejections keep their typed codes.
     let moneyBad = false;
-    const amount = profileMoney(g.amount, "amount", profile.name ?? "pattern", lineNumber, errors);
+    const amount = profileMoney(
+      g.amount,
+      "amount",
+      profile.name ?? "pattern",
+      lineNumber,
+      errors,
+      false, // amounts: zero rejected (plan §3, matching the plain format)
+    );
     if (amount === undefined) moneyBad = true;
     const balanceAfter = profileMoney(
       g.balance,
@@ -401,6 +409,7 @@ export function parseTextWithProfile(text: string, profile: Profile): ParseResul
       profile.name ?? "pattern",
       lineNumber,
       errors,
+      true, // a 0.00 balance is legitimate (drained account), as in plain
     );
     if (balanceAfter === undefined) moneyBad = true;
 
