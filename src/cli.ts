@@ -11,33 +11,59 @@
 // make the run INVALID — never COMPLETE with a non-zero Dropped count.
 
 import { readFileSync } from "node:fs";
-import { parseText, type ParseProblem } from "./parse.js";
+import { parseText, resolveDayYears, type ParseProblem } from "./parse.js";
 import { normalise, type NormaliseProblem } from "./normalise.js";
 import { dedupe, type DedupeResult } from "./dedupe.js";
 import { reconstruct, groupByAcct, type ReconstructResult } from "./reconstruct.js";
 import { countOrderings, type AmbiguityResult } from "./ambiguity.js";
 import { formatNaira } from "./money.js";
+import { loadProfile, type Profile } from "./profile.js";
 
-const USAGE = `usage: shred <file|-> [--allow-overdraft]
+const USAGE = `usage: shred <file|-> [--profile p.json] [--year YYYY] [--allow-overdraft]
 
-  file       plain-format alerts, one per line ("CR 25000.00 61240.50")
+  file       alerts, one per line: plain format ("CR 25000.00 61240.50")
+             by default, or the format of --profile's JSON regex profile
   -          read alerts from stdin
+  --profile <file>
+             parse bank-style text alerts with a JSON regex profile
+             (see profiles/examplebank.json)
+  --year <YYYY>
+             resolve day/month dates without a year (e.g. 03/11) to this
+             year; without it, such dates stay coarse day-of-year keys
   --allow-overdraft
              keep alerts whose derived balance before is negative
 
-example: shred demo/sample-alerts.txt`;
+example: shred demo/sample-alerts.txt
+         shred alerts.txt --profile profiles/examplebank.json --year 2026`;
 
 /** Result of argument parsing; usageError means exit 2. */
 type Args =
-  | { ok: true; file: string; allowOverdraft: boolean }
+  | { ok: true; file: string; allowOverdraft: boolean; profileFile?: string; year?: number }
   | { ok: false; message: string };
 
 function parseArgs(argv: readonly string[]): Args {
   let file: string | undefined;
   let allowOverdraft = false;
-  for (const arg of argv) {
+  let profileFile: string | undefined;
+  let year: number | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
     if (arg === "--allow-overdraft") {
       allowOverdraft = true;
+    } else if (arg === "--profile") {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("--")) {
+        return { ok: false, message: "--profile requires a file path" };
+      }
+      profileFile = value;
+      i++;
+    } else if (arg === "--year") {
+      const value = argv[i + 1];
+      if (value === undefined || !/^\d{4}$/.test(value)) {
+        return { ok: false, message: "--year requires a 4-digit year, e.g. --year 2026" };
+      }
+      year = Number.parseInt(value, 10);
+      i++;
     } else if (arg.startsWith("--")) {
       return { ok: false, message: `unknown option "${arg}"` };
     } else if (file === undefined) {
@@ -49,7 +75,10 @@ function parseArgs(argv: readonly string[]): Args {
   if (file === undefined) {
     return { ok: false, message: "no input file given (- reads stdin)" };
   }
-  return { ok: true, file, allowOverdraft };
+  const args: Args = { ok: true, file, allowOverdraft };
+  if (profileFile !== undefined) (args as Extract<Args, { ok: true }>).profileFile = profileFile;
+  if (year !== undefined) (args as Extract<Args, { ok: true }>).year = year;
+  return args;
 }
 
 /** Read the input file, or stdin for "-". Returns the error message on failure. */
@@ -77,6 +106,7 @@ function buildReport(
   dedupeResult: DedupeResult,
   perGroup: ReconstructResult[],
   ambiguity: readonly AmbiguityResult[],
+  yearGiven: boolean,
 ): string {
   const lines: string[] = [];
   const dropped = normaliseProblems.length + parseProblems.length;
@@ -103,6 +133,30 @@ function buildReport(
   lines.push(
     `  Alerts read: ${alertsRead}   Duplicates removed: ${dedupeResult.removed.length}   Dropped: ${dropped}   Status: ${statusText}`,
   );
+
+  // No-year warnings (plan 4B: a date without a year is never guessed).
+  // Every surviving alert's day key is either full YYYY-MM-DD or coarse
+  // MM-DD; with --year they were all resolved, so warnings only apply when
+  // no year was given. A year-end crossing can never be ruled out for
+  // coarse keys — unless a single distinct key is all there is, which
+  // cannot span two year ends by itself.
+  const coarseDays = new Set<string>();
+  for (const g of perGroup) {
+    if (g.kind !== "trail") continue;
+    for (const a of g.timeline) {
+      if (a.day !== undefined && /^\d{2}-\d{2}$/.test(a.day)) coarseDays.add(a.day);
+    }
+  }
+  if (coarseDays.size > 0 && !yearGiven) {
+    lines.push(
+      "  Warning: dates are day-of-year coarse (no year given). Use --year YYYY to resolve them to real dates.",
+    );
+    if (coarseDays.size >= 2) {
+      lines.push(
+        "  Warning: the span could cross a year end; coarse day-of-year keys cannot rule that out.",
+      );
+    }
+  }
 
   if (parseProblems.length > 0) {
     lines.push("");
@@ -148,8 +202,10 @@ function buildReport(
     const label = perGroup.length > 1 ? `Timeline ${i + 1}` : "Rebuilt timeline";
     lines.push(`  ${label}:`);
     g.timeline.forEach((a, pos) => {
+      const when =
+        a.ts !== undefined ? "  (ts)" : a.day !== undefined ? `  (day ${a.day})` : "";
       lines.push(
-        `    ${String(pos + 1).padStart(3)}. ${a.id}  ${a.direction} ${formatNaira(a.amount).padStart(12)}  ${formatNaira(a.balanceBefore)} -> ${formatNaira(a.balanceAfter)}${a.ts !== undefined ? "  (ts)" : ""}`,
+        `    ${String(pos + 1).padStart(3)}. ${a.id}  ${a.direction} ${formatNaira(a.amount).padStart(12)}  ${formatNaira(a.balanceBefore)} -> ${formatNaira(a.balanceAfter)}${when}`,
       );
     });
     if (g.flags.includes("START_UNKNOWN")) {
@@ -198,14 +254,44 @@ function fail(message: string): never {
   process.exit(2);
 }
 
+/** Read the profile file. Returns the typed error message on failure. */
+function readProfile(file: string): { ok: true; profile: Profile } | { ok: false; message: string } {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    const detail = e instanceof Error && e.message !== "" ? e.message : "unknown reason";
+    return { ok: false, message: `cannot read profile "${file}": ${detail}` };
+  }
+  const loaded = loadProfile(text);
+  if (!loaded.ok) return { ok: false, message: `profile "${file}": ${loaded.message}` };
+  return { ok: true, profile: loaded.profile };
+}
+
 function main(): void {
   const args = parseArgs(process.argv.slice(2));
   if (!args.ok) fail(args.message);
 
+  let profile: Profile | undefined;
+  if (args.profileFile !== undefined) {
+    const loaded = readProfile(args.profileFile);
+    if (!loaded.ok) fail(loaded.message);
+    profile = loaded.profile;
+  }
+
   const input = readInput(args.file);
   if (!input.ok) fail(input.message);
 
-  const { alerts: parsed, errors } = parseText(input.text);
+  const parseResult = profile === undefined
+    ? parseText(input.text)
+    : parseText(input.text, profile);
+
+  // --year resolves coarse MM-DD day keys (plain date=MM-DD and profile
+  // day/month groups alike) to full dates (plan 4B).
+  const parsed = args.year !== undefined
+    ? resolveDayYears(parseResult.alerts, args.year)
+    : parseResult.alerts;
+
   const { alerts: normalised, problems } = normalise(parsed, {
     allowOverdraft: args.allowOverdraft,
   });
@@ -228,7 +314,17 @@ function main(): void {
     );
   }
 
-  console.log(buildReport(parsed.length, errors, problems, dedupeResult, perGroup, ambiguity));
+  console.log(
+    buildReport(
+      parseResult.alerts.length,
+      parseResult.errors,
+      problems,
+      dedupeResult,
+      perGroup,
+      ambiguity,
+      args.year !== undefined,
+    ),
+  );
 }
 
 try {

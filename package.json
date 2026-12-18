@@ -9,7 +9,8 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "demo": "tsx src/demo.ts"
+    "demo": "tsx src/demo.ts",
+    "demo:profile": "tsx src/cli.ts demo/sample-alerts-profile.txt --profile profiles/examplebank.json"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
