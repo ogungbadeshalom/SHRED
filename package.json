@@ -1,0 +1,20 @@
+{
+  "name": "shred",
+  "version": "0.1.0",
+  "description": "Reconstruct a bank account's alert history from balance edges",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "demo": "tsx src/demo.ts"
+  },
+  "devDependencies": {
+    "fast-check": "^4.5.5",
+    "tsx": "^4.21.1",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  }
+}
