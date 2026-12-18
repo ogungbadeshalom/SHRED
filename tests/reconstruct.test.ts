@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { normalise } from "../src/normalise.js";
 import { reconstruct, groupByAcct } from "../src/reconstruct.js";
 import type { NormalisedAlert } from "../src/normalise.js";
+import type { TrailResult } from "../src/reconstruct.js";
 
 // Build normalised alerts directly: (before) --signed--> (after).
 // CR: after = before + amount. DR: after = before - amount.
@@ -31,9 +32,15 @@ function edge(
 }
 
 /** Shorthand: ids in the expected timeline, e.g. ["a3", "a1", "a2"]. */
-function ids(result: ReturnType<typeof reconstruct>): string[] {
-  if (result.kind !== "trail") throw new Error("expected a trail");
+function ids(result: TrailResult): string[] {
   return result.timeline.map((e) => e.id);
+}
+
+/** Assert a trail and narrow the type for the caller. */
+function expectTrail(result: ReturnType<typeof reconstruct>): TrailResult {
+  expect(result.kind).toBe("trail");
+  if (result.kind !== "trail") throw new Error("expected a trail");
+  return result;
 }
 
 describe("reconstruct - single trail from shuffled input", () => {
@@ -46,9 +53,8 @@ describe("reconstruct - single trail from shuffled input", () => {
       edge("DR", 30n, 170n), // 170 -> 140
       edge("CR", 50n, 140n), // 140 -> 190
     ];
-    const shuffled = [trueOrder[2], trueOrder[0], trueOrder[3], trueOrder[1]];
-    const result = reconstruct(shuffled);
-    expect(result.kind).toBe("trail");
+    const shuffled = [trueOrder[2]!, trueOrder[0]!, trueOrder[3]!, trueOrder[1]!];
+    const result = expectTrail(reconstruct(shuffled));
     expect(ids(result)).toEqual(trueOrder.map((e) => e.id));
     expect(result.flags).toEqual([]); // open trail, no START_UNKNOWN
   });
@@ -56,14 +62,13 @@ describe("reconstruct - single trail from shuffled input", () => {
   it("orders a two-edge chain with a shared middle balance", () => {
     const first = edge("CR", 10n, 100n); // 100 -> 110
     const second = edge("CR", 10n, 110n); // 110 -> 120
-    const result = reconstruct([second, first]);
+    const result = expectTrail(reconstruct([second, first]));
     expect(ids(result)).toEqual([first.id, second.id]);
   });
 
   it("handles a single alert", () => {
     const solo = edge("CR", 5n, 100n);
-    const result = reconstruct([solo]);
-    expect(result.kind).toBe("trail");
+    const result = expectTrail(reconstruct([solo]));
     expect(ids(result)).toEqual([solo.id]);
     expect(result.flags).toEqual([]);
   });
@@ -73,15 +78,14 @@ describe("reconstruct - single trail from shuffled input", () => {
     const e1 = edge("CR", 500n, 100n); // 100 -> 600
     const e2 = edge("DR", 500n, 600n); // 600 -> 100
     const e3 = edge("CR", 500n, 100n); // 100 -> 600 again
-    const result = reconstruct([e3, e1, e2]);
-    expect(result.kind).toBe("trail");
+    const result = expectTrail(reconstruct([e3, e1, e2]));
     const out = ids(result);
     expect(out).toHaveLength(3);
     expect(new Set(out).size).toBe(3); // every alert used exactly once
     expect(out[0]).toBe(e3.id); // 100 -> 600 must go first (only out-edge at 100)
     // consecutive balances must chain: 100->600->100->600
-    expect(result.timeline[0].balanceAfter).toBe(result.timeline[1].balanceBefore);
-    expect(result.timeline[1].balanceAfter).toBe(result.timeline[2].balanceBefore);
+    expect(result.timeline[0]!.balanceAfter).toBe(result.timeline[1]!.balanceBefore);
+    expect(result.timeline[1]!.balanceAfter).toBe(result.timeline[2]!.balanceBefore);
   });
 });
 
@@ -124,8 +128,7 @@ describe("reconstruct - circuit (all d=0)", () => {
     const b = edge("DR", 30n, 150n, { ts: 1000 }); // 150 -> 120
     const c = edge("DR", 20n, 120n, { ts: 2000 }); // 120 -> 100
     const shuffled = [c, a, b];
-    const result = reconstruct(shuffled);
-    expect(result.kind).toBe("trail");
+    const result = expectTrail(reconstruct(shuffled));
     expect(result.flags).toContain("START_UNKNOWN");
     // Earliest ts = 1000 = alert b (150 -> 120).
     expect(ids(result)).toEqual([b.id, c.id, a.id]);
@@ -136,8 +139,7 @@ describe("reconstruct - circuit (all d=0)", () => {
     const a = edge("CR", 200n, 500n); // 500 -> 700
     const b = edge("DR", 400n, 700n); // 700 -> 300
     const c2 = edge("CR", 200n, 300n); // 300 -> 500
-    const result = reconstruct([a, b, c2]);
-    expect(result.kind).toBe("trail");
+    const result = expectTrail(reconstruct([a, b, c2]));
     expect(result.flags).toContain("START_UNKNOWN");
     // Start at smallest balance (300) => c2 first, then a, then b.
     expect(ids(result)).toEqual([c2.id, a.id, b.id]);
@@ -149,8 +151,7 @@ describe("reconstruct - circuit (all d=0)", () => {
     const b = edge("DR", 30n, 150n, { day: "11-01" }); // 150 -> 120
     const c = edge("DR", 20n, 120n, { day: "11-02" }); // 120 -> 100
     // Smallest balance node is 100 (alert a's start), but earliest day is 11-01 (b).
-    const result = reconstruct([c, a, b]);
-    expect(result.kind).toBe("trail");
+    const result = expectTrail(reconstruct([c, a, b]));
     expect(result.flags).toContain("START_UNKNOWN");
     expect(ids(result)).toEqual([b.id, c.id, a.id]);
   });
@@ -190,19 +191,18 @@ describe("reconstruct - performance (no stack overflow)", () => {
       .slice()
       .sort((x, y) => (x.line % 7) - (y.line % 7) || x.line - y.line);
     const t0 = performance.now();
-    const result = reconstruct(shuffled);
+    const result = expectTrail(reconstruct(shuffled));
     const ms = performance.now() - t0;
-    expect(result.kind).toBe("trail");
-    if (result.kind === "trail") {
-      expect(result.timeline).toHaveLength(N);
-      // First alert: balance 0 -> 1; last: 99999 -> 100000.
-      expect(result.timeline[0].balanceBefore).toBe(0n);
-      expect(result.timeline[N - 1].balanceAfter).toBe(BigInt(N));
-      // Every balance chains: after[i] === before[i+1].
-      for (let i = 0; i + 1 < N; i += 1) {
-        if (result.timeline[i].balanceAfter !== result.timeline[i + 1].balanceBefore) {
-          throw new Error(`chain broken at position ${i}`);
-        }
+    expect(result.timeline).toHaveLength(N);
+    // First alert: balance 0 -> 1; last: 99999 -> 100000.
+    expect(result.timeline[0]!.balanceBefore).toBe(0n);
+    expect(result.timeline[N - 1]!.balanceAfter).toBe(BigInt(N));
+    // Every balance chains: after[i] === before[i+1].
+    for (let i = 0; i + 1 < N; i += 1) {
+      const here = result.timeline[i]!;
+      const next = result.timeline[i + 1]!;
+      if (here.balanceAfter !== next.balanceBefore) {
+        throw new Error(`chain broken at position ${i}`);
       }
     }
     // Budgeted: must finish in a few seconds.

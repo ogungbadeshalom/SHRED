@@ -59,7 +59,7 @@ export function normalise(
       problems.push({
         line: a.line,
         code: "NEGATIVE_BALANCE",
-        message: `line ${a.line}: balance after ${formatNaira(a.balanceAfter)} with ${a.direction} ${formatNaira(a.amount)} implies a negative balance before of ${formatNaira(balanceBefore)} (overdraft)`,
+        message: `balance after ${formatNaira(a.balanceAfter)} with ${a.direction} ${formatNaira(a.amount)} implies a negative balance before of ${formatNaira(balanceBefore)} (overdraft)`,
       });
       continue; // drop the alert; the rest of the input still processes
     }
