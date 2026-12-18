@@ -77,6 +77,11 @@ function isValidTimestamp(ts: string): boolean {
  * A yearless "02-29" is accepted (real in leap years, and there is no year
  * to invalidate it); a dated "2025-02-29" is rejected because 2025 is not
  * a leap year. Issue #37 BUG 2.
+ *
+ * The composed "MM-DD" string must be well-formed for the tail slices to be
+ * read as month/day; callers either pass a shape-validated day (plain
+ * format) or a padded 2-digit composition (profile format). NaN inputs
+ * (non-numeric captures) are rejected by the range checks.
  */
 function isValidCalendarDay(date: string): boolean {
   const mm = Number.parseInt(date.slice(-5, -3), 10);
@@ -344,7 +349,10 @@ function profileMoney(
       errors.push({
         line,
         code: e.code,
-        message: `${what} "${value.trim()}" from profile ${profileName}: ${e.message}`,
+        // User input is echoed bounded (issue #37): e.message already holds
+        // the bounded echo from parseKobo; the raw capture must not double
+        // the size of the message.
+        message: `${what} "${echoForMessage(value)}" from profile ${profileName}: ${e.message}`,
       });
     } else {
       errors.push({ line, code: "MONEY_ERROR", message: String(e) });
@@ -409,7 +417,7 @@ export function parseTextWithProfile(text: string, profile: Profile): ParseResul
       errors.push({
         line: lineNumber,
         code: "PROFILE_BAD_DIRECTION",
-        message: `direction word "${g.direction ?? ""}" is not mapped in the profile's directionWords`,
+        message: `direction word "${echoForMessage(g.direction ?? "")}" is not mapped in the profile's directionWords`,
       });
       continue;
     }
@@ -445,19 +453,24 @@ export function parseTextWithProfile(text: string, profile: Profile): ParseResul
         errors.push({
           line: lineNumber,
           code: "PROFILE_BAD_DATE",
-          message: `profile captures only ${dayStr !== undefined ? "day" : "month"} (${dayStr ?? monthStr ?? ""}); both day and month are needed`,
+          // Captures are user input; bound their echoes (issue #37).
+          message: `profile captures only ${dayStr !== undefined ? "day" : "month"} (${echoForMessage(dayStr ?? monthStr ?? "")}); both day and month are needed`,
         });
       } else {
         const dayNum = Number.parseInt(dayStr, 10);
         const monthNum = Number.parseInt(monthStr, 10);
-        if (monthNum < 1 || monthNum > 12 || dayNum < 1 || dayNum > 31) {
+        // Real calendar day (issue #37 BUG 2, profile form): the composed
+        // MM-DD key must exist on a calendar, not just pass 1-31 ranges.
+        // Out-of-range month/day fail the same check (mm 1-12, dd >= 1).
+        const composed = `${String(monthNum).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
+        if (!isValidCalendarDay(composed)) {
           errors.push({
             line: lineNumber,
             code: "PROFILE_BAD_DATE",
-            message: `date ${dayStr}/${monthStr} is out of calendar range`,
+            message: `date ${echoForMessage(dayStr)}/${echoForMessage(monthStr)} is out of calendar range`,
           });
         } else {
-          day = `${String(monthNum).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
+          day = composed;
         }
       }
     }
