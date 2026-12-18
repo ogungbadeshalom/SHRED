@@ -1,0 +1,16 @@
+# Shred demo input — AMBIGUOUS status (synthetic data, plan rule 9).
+#
+# Two credits share the SAME start and end balance (100.00 -> 600.00), so
+# the balance chain alone cannot tell which came first. Both orderings
+# below are valid; Shred must flag AMBIGUOUS and never pick silently:
+#
+#   Ordering A:  100.00 --a1--> 600.00 --a2--> 100.00 --a3--> 600.00
+#   Ordering B:  100.00 --a3--> 600.00 --a2--> 100.00 --a1--> 600.00
+#
+# No timestamps are given, so the reported order is the deterministic
+# choice and the report says plainly that it is NOT proven.
+#
+# Shuffled alerts:
+CR 500.00 600.00
+DR 500.00 100.00
+CR 500.00 600.00

@@ -115,6 +115,17 @@ describe("cli - overdraft flag", () => {
 });
 
 describe("cli - ambiguity reporting (issue #12)", () => {
+  const AMBIGUOUS_DEMO = fileURLToPath(new URL("../demo/sample-ambiguous.txt", import.meta.url));
+
+  it("flags AMBIGUOUS for the demo ambiguous file with the divergence shown", () => {
+    const { status, stdout } = run([AMBIGUOUS_DEMO]);
+    expect(status).toBe(0);
+    expect(stdout).toContain("Status: AMBIGUOUS");
+    expect(stdout).toContain("2 valid orderings");
+    expect(stdout).toMatch(/position 1.*a1 vs a3/s);
+    expect(stdout).toContain("NOT proven");
+  });
+
   it("flags AMBIGUOUS for the two-valid-orderings input and shows the divergence", () => {
     // Two CR alerts share balances 100.00 -> 600.00; either can go first.
     const input = [
