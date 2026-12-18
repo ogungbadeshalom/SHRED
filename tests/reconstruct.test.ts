@@ -201,14 +201,19 @@ describe("reconstruct - circuit (all d=0)", () => {
     expect(ids(result)).toEqual([b.id, c.id, a.id]);
   });
 
-  it("still honours the year when every day is a full YYYY-MM-DD", () => {
-    // With all-full dates the year is usable: Dec 2024 is earlier than Jan 2025.
+  it("orders all-YYYY-MM-DD groups by (month, day) too — the year is not part of the key", () => {
+    // The issue's fix spec: BOTH day forms map to (month, day); there is no
+    // separate year-aware path. So Jan 1 ranks before Dec 31 here and the
+    // timeline starts at the Jan 1 alert. Harmless by construction: in a
+    // circuit the chosen start only rotates the cycle, and START_UNKNOWN is
+    // flagged either way (the starting balance is unknowable).
     const a = edge("CR", 50n, 100n, { day: "2025-01-01" }); // 100 -> 150
     const b = edge("DR", 30n, 150n, { day: "2024-12-31" }); // 150 -> 120
     const c = edge("DR", 20n, 120n, { day: "2025-03-01" }); // 120 -> 100
     const result = expectTrail(reconstruct([a, b, c]));
     expect(result.flags).toContain("START_UNKNOWN");
-    expect(ids(result)).toEqual([b.id, c.id, a.id]);
+    // Earliest (month, day) = 01-01 = alert a, then the cycle: b, then c.
+    expect(ids(result)).toEqual([a.id, b.id, c.id]);
   });
 });
 
