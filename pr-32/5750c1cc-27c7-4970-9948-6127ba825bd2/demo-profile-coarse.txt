@@ -1,0 +1,20 @@
+> tsx src/cli.ts demo/sample-alerts-profile.txt --profile profiles/examplebank.json
+
+Shred report
+  Alerts read: 12   Duplicates removed: 0   Dropped: 0   Status: COMPLETE
+  Warning: dates are day-of-year coarse (no year given). Use --year YYYY to resolve them to real dates.
+  Warning: the span could cross a year end; coarse day-of-year keys cannot rule that out.
+
+  Rebuilt timeline:
+      1. a1  CR    25,000.00  12,000.50 -> 37,000.50  (day 11-03)
+      2. a6  DR     1,500.00  37,000.50 -> 35,500.50  (day 11-05)
+      3. a5  CR       600.00  35,500.50 -> 36,100.50  (day 11-06)
+      4. a10  CR    19,000.00  36,100.50 -> 55,100.50  (day 11-09)
+      5. a11  CR        50.00  55,100.50 -> 55,150.50  (day 11-10)
+      6. a4  DR    15,000.00  55,150.50 -> 40,150.50  (day 11-14)
+      7. a12  CR     5,050.00  40,150.50 -> 45,200.50  (day 11-15)
+      8. a9  DR    15,000.00  45,200.50 -> 30,200.50  (day 11-16)
+      9. a8  CR       300.00  30,200.50 -> 30,500.50  (day 11-17)
+     10. a3  DR       300.50  30,500.50 -> 30,200.00  (day 11-18)
+     11. a2  CR    15,000.00  30,200.00 -> 45,200.00  (day 11-21)
+     12. a7  DR     4,000.00  45,200.00 -> 41,200.00  (day 11-22)
