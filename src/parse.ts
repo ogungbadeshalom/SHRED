@@ -7,6 +7,7 @@
 // with optional ts/ref/acct/date tokens, blank lines and # comments ignored.
 
 import { parseKobo, MoneyParseError } from "./money.js";
+import type { Profile } from "./profile.js";
 
 /** A parsed alert before normalisation (ids/ids/balanceBefore come later). */
 export type ParsedAlert = {
@@ -112,7 +113,12 @@ function tokenize(line: string): string[] {
  * Never throws on any input; the only input-level failure (over the line
  * cap) is returned as an error, not raised.
  */
-export function parseText(text: string): ParseResult {
+export function parseText(text: string, profile?: Profile): ParseResult {
+  return profile === undefined ? parsePlain(text) : parseTextWithProfile(text, profile);
+}
+
+/** Parse plain-format alert text (format A). See parseText for the contract. */
+function parsePlain(text: string): ParseResult {
   // Strip a UTF-8 BOM once, up front.
   const body = text.startsWith("﻿") ? text.slice(1) : text;
   const lines = body.split(/\r?\n/);
@@ -290,4 +296,177 @@ export function parseText(text: string): ParseResult {
   }
 
   return { alerts, errors };
+}
+
+// ─── Profile format (plan section 4B) ────────────────────────────────────────
+// The same input contract as the plain format (BOM/CRLF/comments/cap, never
+// throw, per-line problems with line numbers, good lines still parse), but
+// each line is matched by ONE user-supplied regex with named groups instead
+// of tokenised. Amount/balance captures go straight to parseKobo so every
+// money rule (commas, NGN/N/₦ prefixes, typed rejections) carries over.
+
+/** Parse one profile-matched line's money capture; a rejection is a problem. */
+function profileMoney(
+  value: string | undefined,
+  what: string,
+  profileName: string,
+  line: number,
+  errors: ParseProblem[],
+): bigint | undefined {
+  if (value === undefined) return undefined; // group absent this line
+  try {
+    return parseKobo(value, line);
+  } catch (e) {
+    if (e instanceof MoneyParseError) {
+      errors.push({
+        line,
+        code: e.code,
+        message: `${what} "${value.trim()}" from profile ${profileName}: ${e.message}`,
+      });
+    } else {
+      errors.push({ line, code: "MONEY_ERROR", message: String(e) });
+    }
+    return undefined;
+  }
+}
+
+/**
+ * Parse profile-format text: each line is matched against the profile's
+ * regex; named groups fill the alert. Never throws on any input. Required
+ * groups are direction/amount/balance; day+month are optional (both must be
+ * present for a date; the profile decides DD/MM vs MM/DD by which group it
+ * names), ref and acct are optional.
+ */
+export function parseTextWithProfile(text: string, profile: Profile): ParseResult {
+  const body = text.startsWith("﻿") ? text.slice(1) : text;
+  const lines = body.split(/\r?\n/);
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+
+  if (lines.length > MAX_LINES) {
+    return {
+      alerts: [],
+      errors: [
+        {
+          line: 0,
+          code: "TOO_MANY_LINES",
+          message: `input has ${lines.length.toLocaleString("en-US")} lines; the cap is ${MAX_LINES.toLocaleString("en-US")} lines`,
+        },
+      ],
+    };
+  }
+
+  const re = new RegExp(profile.pattern, profile.flags);
+  const words = new Map<string, "CR" | "DR">();
+  for (const [k, v] of Object.entries(profile.directionWords)) words.set(k.toLowerCase(), v);
+
+  const alerts: ParsedAlert[] = [];
+  const errors: ParseProblem[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i] as string;
+    const line = rawLine.replace(/\t/g, " ").trim();
+    if (line === "" || line.startsWith("#")) continue;
+
+    const lineNumber = i + 1;
+    const match = re.exec(line);
+    if (match === null) {
+      errors.push({
+        line: lineNumber,
+        code: "PROFILE_NO_MATCH",
+        message: `line does not match profile ${profile.name ? `"${profile.name}"` : "pattern"}`,
+      });
+      continue;
+    }
+    const g = match.groups ?? {};
+
+    // Direction word: case-insensitive lookup in the profile's word map.
+    const directionWord = (g.direction ?? "").toLowerCase();
+    const direction = words.get(directionWord);
+    if (direction === undefined) {
+      errors.push({
+        line: lineNumber,
+        code: "PROFILE_BAD_DIRECTION",
+        message: `direction word "${g.direction ?? ""}" is not mapped in the profile's directionWords`,
+      });
+      continue;
+    }
+
+    // Money: parseKobo does all the rules; rejections keep their typed codes.
+    let moneyBad = false;
+    const amount = profileMoney(g.amount, "amount", profile.name ?? "pattern", lineNumber, errors);
+    if (amount === undefined) moneyBad = true;
+    const balanceAfter = profileMoney(
+      g.balance,
+      "balance",
+      profile.name ?? "pattern",
+      lineNumber,
+      errors,
+    );
+    if (balanceAfter === undefined) moneyBad = true;
+
+    // Date: day+month must both be captured (a half date is ambiguous, never
+    // guessed) and must be in calendar range. Stored as a coarse MM-DD key.
+    let day: string | undefined;
+    const dayStr = g.day;
+    const monthStr = g.month;
+    if (dayStr !== undefined || monthStr !== undefined) {
+      if (dayStr === undefined || monthStr === undefined) {
+        errors.push({
+          line: lineNumber,
+          code: "PROFILE_BAD_DATE",
+          message: `profile captures only ${dayStr !== undefined ? "day" : "month"} (${dayStr ?? monthStr ?? ""}); both day and month are needed`,
+        });
+      } else {
+        const dayNum = Number.parseInt(dayStr, 10);
+        const monthNum = Number.parseInt(monthStr, 10);
+        if (monthNum < 1 || monthNum > 12 || dayNum < 1 || dayNum > 31) {
+          errors.push({
+            line: lineNumber,
+            code: "PROFILE_BAD_DATE",
+            message: `date ${dayStr}/${monthStr} is out of calendar range`,
+          });
+        } else {
+          day = `${String(monthNum).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
+        }
+      }
+    }
+
+    if (moneyBad || amount === undefined || balanceAfter === undefined) {
+      continue;
+    }
+    if (day === undefined && (dayStr !== undefined || monthStr !== undefined)) {
+      continue;
+    }
+
+    const alert: ParsedAlert = {
+      id: `a${alerts.length + 1}`,
+      line: lineNumber,
+      direction,
+      amount,
+      balanceAfter,
+      raw: rawLine,
+    };
+    if (day !== undefined) alert.day = day;
+    if (g.ref !== undefined) alert.ref = g.ref;
+    if (g.acct !== undefined) alert.acct = g.acct;
+    alerts.push(alert);
+  }
+
+  return { alerts, errors };
+}
+
+/**
+ * Resolve coarse "MM-DD" day keys to "YYYY-MM-DD" with the --year value
+ * (plan 4B: a date without a year is never guessed — the user names one).
+ * Full "YYYY-MM-DD" keys are already resolved and left untouched. Pure:
+ * returns new alert objects, the input is never mutated.
+ */
+export function resolveDayYears<T extends { day?: string }>(
+  alerts: readonly T[],
+  year: number,
+): T[] {
+  return alerts.map((a) => {
+    if (a.day === undefined || !/^\d{2}-\d{2}$/.test(a.day)) return a;
+    return { ...a, day: `${year}-${a.day}` };
+  });
 }
