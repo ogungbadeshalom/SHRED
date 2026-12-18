@@ -37,9 +37,11 @@ export class MoneyParseError extends Error {
  * MAX_ECHO characters with "…" when longer (plan rule 5: clear errors — a
  * 2,000,000-char token must never make a 2MB message; the CLI's report has
  * to survive spawnSync's 1MB maxBuffer and ordinary shell pipes).
+ * Shared with parse.ts: its problem messages echo user tokens too, and every
+ * echo of user input must use this one bounded policy (issue #37).
  */
 const MAX_ECHO = 40;
-function echoForMessage(s: string): string {
+export function echoForMessage(s: string): string {
   const t = s.trim();
   return t.length > MAX_ECHO ? `${t.slice(0, MAX_ECHO)}…` : t;
 }
