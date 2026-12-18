@@ -5,6 +5,10 @@
 // and never stop the run; NO stack trace is ever printed for bad input.
 // Exit codes: 0 normal, 1 reserved for --strict (a later issue), 2 bad
 // usage / unreadable input.
+//
+// Status headline (plan section 8 priority): INVALID > GAPS > AMBIGUOUS >
+// COMPLETE. Until the full status aggregation lands (#6), dropped alerts
+// make the run INVALID — never COMPLETE with a non-zero Dropped count.
 
 import { readFileSync } from "node:fs";
 import { parseText, type ParseProblem } from "./parse.js";
@@ -74,13 +78,19 @@ function buildReport(
 ): string {
   const lines: string[] = [];
   const dropped = normaliseProblems.length + parseProblems.length;
-  // Status flags (plan section 7): duplicates surface in the headline too.
+  // Status headline by plan section 8 priority: INVALID > GAPS > AMBIGUOUS >
+  // COMPLETE. Dropped alerts mean the history cannot be complete — a report
+  // that said "Dropped: 2   Status: COMPLETE" would contradict itself
+  // (issue #16). NO_TRAIL is a later issue's gap/status aggregation; until
+  // then a no-trail group still outranks COMPLETE but not INVALID.
   const flags: string[] = [];
   if (dedupeResult.removed.length > 0) flags.push("DUPLICATES");
   if (dedupeResult.possible.length > 0) flags.push("POSSIBLE_DUPLICATE");
-  const status = perGroup.every((g) => g.kind === "trail")
-    ? "COMPLETE"
-    : "NO_TRAIL"; // gaps/statuses get their real names in a later issue
+  const status = dropped > 0
+    ? "INVALID"
+    : perGroup.every((g) => g.kind === "trail")
+      ? "COMPLETE"
+      : "NO_TRAIL"; // gaps/statuses get their real names in a later issue
   const statusText = flags.length > 0 ? `${status} (${flags.join(", ")})` : status;
 
   lines.push("Shred report");

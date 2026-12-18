@@ -155,6 +155,37 @@ describe("parseKobo - rejections", () => {
     expect((err as MoneyParseError).line).toBe(7);
     expect((err as MoneyParseError).message.length).toBeGreaterThan(0);
   });
+
+  it("truncates the echoed value in every error message", () => {
+    // A judge feeding a huge token (or a whole 2MB line) must get a bounded
+    // error, not a 2MB message that overflows the CLI's maxBuffer.
+    const huge = "9".repeat(2_000_000);
+    const cases: (() => unknown)[] = [
+      () => parseKobo(huge), // TOO_LARGE
+      () => parseKobo(`${huge}x`), // STRAY_CHARS
+      () => parseKobo(`1.${huge}`), // TOO_MANY_DECIMALS
+      () => parseKobo(`-${huge}`), // NEGATIVE
+      () => parseKobo(`1e${huge}`), // EXP_NOTATION
+    ];
+    for (const c of cases) {
+      let err: unknown;
+      try {
+        c();
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(MoneyParseError);
+      const message = (err as MoneyParseError).message;
+      expect(message.length).toBeLessThan(200); // bounded, not megabytes
+      expect(message).toContain("…"); // and says it was cut
+    }
+    // Short values still echo in full (no ellipsis for nothing).
+    try {
+      parseKobo("25x00");
+    } catch (e) {
+      expect((e as MoneyParseError).message).not.toContain("…");
+    }
+  });
 });
 
 describe("formatNaira", () => {
