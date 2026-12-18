@@ -71,15 +71,13 @@ export function parseKobo(input: string | number, line?: number): bigint {
     throw new MoneyParseError("NAN", `amount is not a number ("${s.trim()}")`, line);
   }
 
-  // Shape check: digits with optional thousands commas, optional fraction of
-  // at most 2 digits. This single regex rejects stray characters, a trailing
-  // dot, a leading dot, and 3+ decimals all at once.
   // Shape check, in two steps:
-  // 1. Commas may only appear between digit runs (rejects "2,5.0", ",250", "250,").
-  // 2. After stripping commas, the rest must be a digit run with an optional
-  //    fraction of at most 2 digits — this rejects stray characters, a
-  //    trailing dot, a leading dot, and 3+ decimals all at once.
-  if (!/^[0-9]+(?:,[0-9]+)*(?:\.[0-9]{1,2})?$/.test(rest)) {
+  // 1. Grouping: either a plain digit run (no commas), or comma groups of
+  //    exactly 3 digits after a leading group of 1-3. Any comma forces full
+  //    grouping, so "2,5.0", "12,34", "1,2,3" and mixed "1234,567" all fail.
+  // 2. An optional fraction of at most 2 digits — this rejects stray
+  //    characters, a trailing dot, a leading dot, and 3+ decimals all at once.
+  if (!/^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]{1,2})?$/.test(rest)) {
     const dot = rest.indexOf(".");
     if (dot !== -1 && /^[0-9]*\.[0-9]{3,}$/.test(rest)) {
       throw new MoneyParseError(

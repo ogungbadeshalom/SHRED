@@ -63,6 +63,19 @@ describe("parseText - basic parsing", () => {
     expect((alerts[0] as ParsedAlert).amount).toBe(2_500_000n);
     expect((alerts[0] as ParsedAlert).balanceAfter).toBe(6_124_050n);
   });
+
+  it("rejoins a currency prefix before the balance too", () => {
+    const { alerts, errors } = parseText("CR 25000.00 NGN 61,240.50\n");
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).balanceAfter).toBe(6_124_050n);
+  });
+
+  it("rejoins currency prefixes on both amount and balance", () => {
+    const { alerts, errors } = parseText("DR NGN 1,500.00 N 59,740.50\n");
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).amount).toBe(150_000n);
+    expect((alerts[0] as ParsedAlert).balanceAfter).toBe(5_974_050n);
+  });
 });
 
 describe("parseText - whitespace and comments", () => {
@@ -162,6 +175,39 @@ describe("parseText - malformed lines", () => {
     expect((errors[0] as ParseProblem).line).toBe(1);
   });
 
+  it("rejects ts with an impossible month (would be NaN)", () => {
+    const { alerts, errors } = parseText("CR 1.00 2.00 ts=2026-13-01T00:00:00Z\n");
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("BAD_TS");
+  });
+
+  it("rejects ts with an impossible day (would roll over)", () => {
+    const { alerts, errors } = parseText("CR 1.00 2.00 ts=2026-02-30T00:00:00Z\n");
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("BAD_TS");
+  });
+
+  it("rejects ts with an impossible hour 24 (would roll over)", () => {
+    const { alerts, errors } = parseText("CR 1.00 2.00 ts=2026-01-01T24:00:00Z\n");
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).code).toBe("BAD_TS");
+  });
+
+  it("accepts valid ts with fractional seconds", () => {
+    const { alerts, errors } = parseText("CR 1.00 2.00 ts=2026-01-01T00:00:00.123Z\n");
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).ts).toBe(Date.parse("2026-01-01T00:00:00.123Z"));
+  });
+
+  it("accepts valid ts with a +00:00 offset", () => {
+    const { alerts, errors } = parseText("CR 1.00 2.00 ts=2026-11-03T10:15:00+00:00\n");
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).ts).toBe(Date.parse("2026-11-03T10:15:00+00:00"));
+  });
+
   it("rejects a date-only value on ts (ts must be full ISO UTC)", () => {
     const { errors } = parseText("CR 1.00 2.00 ts=2026-11-03\n");
     expect(errors).toHaveLength(1);
@@ -175,6 +221,32 @@ describe("parseText - malformed lines", () => {
   it("reports a key=value token missing its value as an error", () => {
     const { errors } = parseText("CR 1.00 2.00 ref=\n");
     expect(errors).toHaveLength(1);
+  });
+
+  it("strips paired double quotes around a ref value", () => {
+    const { alerts, errors } = parseText('CR 1.00 2.00 ref="REF 123"\n');
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).ref).toBe("REF 123");
+  });
+
+  it("strips paired double quotes around a money amount", () => {
+    const { alerts, errors } = parseText('CR "25,000.00" 61,240.50\n');
+    expect(errors).toEqual([]);
+    expect((alerts[0] as ParsedAlert).amount).toBe(2_500_000n);
+  });
+
+  it("reports a malformed lone quote as a per-line error", () => {
+    const { alerts, errors } = parseText('CR "25,000.00 61,240.50\n');
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).line).toBe(1);
+  });
+
+  it("reports an unterminated quoted value as a per-line error", () => {
+    const { alerts, errors } = parseText('CR 1.00 2.00 ref="x\n');
+    expect(alerts).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as ParseProblem).line).toBe(1);
   });
 
   it("never throws on arbitrary garbage", () => {
@@ -221,6 +293,14 @@ describe("parseText - day and acct fields", () => {
 });
 
 describe("parseText - line cap", () => {
+  it("accepts exactly 200,000 lines when newline-terminated", () => {
+    const lines: string[] = [];
+    for (let i = 0; i < 200_000; i++) lines.push("CR 1.00 2.00");
+    const { alerts, errors } = parseText(lines.join("\n") + "\n");
+    expect(errors).toEqual([]);
+    expect(alerts).toHaveLength(200_000);
+  });
+
   it("caps at 200,000 lines with a clear error", () => {
     const lines: string[] = [];
     for (let i = 0; i < 200_001; i++) lines.push("CR 1.00 2.00");

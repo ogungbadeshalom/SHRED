@@ -43,6 +43,71 @@ const DAY_FULL_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_SHORT_RE = /^\d{2}-\d{2}$/;
 
 /**
+ * Canonical form of an ISO-UTC timestamp: "YYYY-MM-DDTHH:MM:SS[.mmm]Z" —
+ * offset collapsed to Z, fraction truncated to 3 digits (matching how
+ * Date.parse reads it) and dropped when zero. Only call on strings that
+ * already passed ISO_UTC_RE.
+ */
+function canonicalTs(ts: string): string {
+  const z = ts.replace(/(?:\+00:00|-00:00)$/, "Z");
+  const dot = z.indexOf(".");
+  if (dot === -1) return z;
+  const ms = (z.slice(dot + 1, -1) + "000").slice(0, 3);
+  return ms === "000" ? z.slice(0, dot) + "Z" : z.slice(0, dot) + "." + ms + "Z";
+}
+
+/**
+ * True when ts is a full ISO UTC timestamp for a real instant: the shape
+ * must parse, and the parsed instant must round-trip back to the same
+ * timestamp. Date.parse silently accepts impossible dates (2026-02-30
+ * rolls to 2026-03-02, hour 24 rolls to the next day) and returns NaN
+ * for month 13; the round-trip catches all three.
+ */
+function isValidTimestamp(ts: string): boolean {
+  if (!ISO_UTC_RE.test(ts)) return false;
+  const ms = Date.parse(ts);
+  if (Number.isNaN(ms)) return false;
+  return canonicalTs(ts) === new Date(ms).toISOString().replace(/\.000Z$/, "Z");
+}
+
+/**
+ * Split a line into whitespace-separated tokens, with double-quote support
+ * (plan section 5.2 "quoted input"): a paired-quote region anywhere in the
+ * line is one atomic value and its quotes are stripped, so ref="REF 123"
+ * and "25,000.00" both survive tokenisation. A lone quote stays literal in
+ * its token; the caller rejects any line that still carries one.
+ */
+function tokenize(line: string): string[] {
+  const tokens: string[] = [];
+  let cur = "";
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === '"') {
+      const close = line.indexOf('"', i + 1);
+      if (close !== -1) {
+        cur += line.slice(i + 1, close);
+        i = close + 1;
+      } else {
+        cur += ch; // unterminated: keep the quote so the line errors
+        i++;
+      }
+      continue;
+    }
+    if (ch === " ") {
+      if (cur !== "") tokens.push(cur);
+      cur = "";
+      i++;
+      continue;
+    }
+    cur += ch;
+    i++;
+  }
+  if (cur !== "") tokens.push(cur);
+  return tokens;
+}
+
+/**
  * Parse plain-format alert text into alerts + per-line errors.
  * Never throws on any input; the only input-level failure (over the line
  * cap) is returned as an error, not raised.
@@ -51,6 +116,10 @@ export function parseText(text: string): ParseResult {
   // Strip a UTF-8 BOM once, up front.
   const body = text.startsWith("﻿") ? text.slice(1) : text;
   const lines = body.split(/\r?\n/);
+  // A trailing newline makes split produce one phantom empty final segment;
+  // editors and wc -l don't count it, so neither do we (or the cap rejects
+  // exactly MAX_LINES real lines).
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
 
   if (lines.length > MAX_LINES) {
     return {
@@ -81,14 +150,28 @@ export function parseText(text: string): ParseResult {
       message,
     });
 
-    const tokens = line.split(/\s+/);
-    // A currency-prefixed amount may be split by the space ("CR NGN 25,000.00 …").
-    // Rejoin "NGN"/"N"/"₦" tokens with the next token so parseKobo sees one string.
-    if (
-      tokens.length >= 3 &&
-      ["NGN", "N", "₦"].includes(tokens[1]!.toUpperCase())
-    ) {
-      tokens.splice(1, 2, `${tokens[1]} ${tokens[2]}`);
+    const tokens = tokenize(line);
+    // tokenize strips paired quotes and leaves lone ones literal, so any
+    // surviving quote is unpaired — malformed quoting, a per-line error.
+    if (tokens.some((tok) => tok.includes('"'))) {
+      errors.push(problem("BAD_QUOTE", `unpaired double quote on this line`));
+      continue;
+    }
+    // A currency-prefixed amount may be split by the space ("CR NGN 25,000.00
+    // 61240.50" or "CR 25000.00 NGN 61,240.50"). Rejoin any "NGN"/"N"/"₦"
+    // token with the token after it so parseKobo sees one string — before the
+    // amount and before the balance alike. Scanned left to right; a currency
+    // token followed by another currency token is left for the next step.
+    for (let t = 0; t < tokens.length - 1; t++) {
+      const cur = tokens[t] as string;
+      if (["NGN", "N", "₦"].includes(cur.toUpperCase())) {
+        const next = tokens[t + 1] as string;
+        // Don't swallow a second prefix token ("N N 100.00" -> "N N100.00"
+        // would hide the second one from this scan).
+        if (!["NGN", "N", "₦"].includes(next.toUpperCase())) {
+          tokens.splice(t, 2, `${cur} ${next}`);
+        }
+      }
     }
     const direction = (tokens[0] ?? "").toUpperCase();
     if (direction !== "CR" && direction !== "DR") {
@@ -169,7 +252,7 @@ export function parseText(text: string): ParseResult {
     // Validate field values even when the line is already bad, so one line
     // can report all of its problems at once.
     const ts = fields.ts;
-    if (ts !== undefined && !ISO_UTC_RE.test(ts)) {
+    if (ts !== undefined && !isValidTimestamp(ts)) {
       errors.push(problem("BAD_TS", `ts must be a full ISO UTC timestamp, got "${ts}"`));
       badField = true;
     }

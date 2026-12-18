@@ -39,6 +39,14 @@ describe("parseKobo - valid amounts", () => {
     expect(parseKobo("₦61,240.50")).toBe(6_124_050n);
   });
 
+  it("parses correctly grouped thousands commas", () => {
+    expect(parseKobo("1,234,567.89")).toBe(1_234_567_89n);
+    expect(parseKobo("123,456")).toBe(123_456n * 100n);
+    expect(parseKobo("12,345")).toBe(12_345n * 100n);
+    expect(parseKobo("1,234")).toBe(1_234n * 100n);
+    expect(parseKobo("999")).toBe(999n * 100n);
+  });
+
   it("is case-insensitive on the currency prefix", () => {
     expect(parseKobo("ngn 25000")).toBe(2_500_000n);
   });
@@ -110,6 +118,16 @@ describe("parseKobo - rejections", () => {
     expectReject("25x00", "STRAY_CHARS");
     expectReject("25000.", "STRAY_CHARS");
     expectReject(".50", "STRAY_CHARS");
+  });
+
+  it("rejects malformed comma grouping", () => {
+    // The old regex [0-9]+(?:,[0-9]+)* accepted these with silently wrong
+    // values: "2,5.0" parsed as 2500 kobo instead of an error.
+    expectReject("2,5.0", "STRAY_CHARS");
+    expectReject("12,34", "STRAY_CHARS");
+    expectReject("1,2,3", "STRAY_CHARS");
+    expectReject("12,345,67", "STRAY_CHARS");
+    expectReject("1,23", "STRAY_CHARS");
   });
 
   it("carries the caller's line number on the error", () => {
