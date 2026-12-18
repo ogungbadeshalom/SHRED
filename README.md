@@ -16,13 +16,10 @@ The CLI reads a file or stdin:
 
 ```sh
 npx tsx src/cli.ts demo/sample-alerts.txt
-npx tsx src/cli.ts - < alerts.txt --json        # stdin, machine-readable output
-npx tsx src/cli.ts alerts.txt --strict          # exit 1 unless status is COMPLETE
-npm run demo:profile                            # ExampleBank profile format
-npm run demo:profile -- --year 2026             # resolve day/month dates to 2026
+npx tsx src/cli.ts - < alerts.txt               # stdin
 ```
 
-Exit codes: `0` when the run is COMPLETE (or any status without `--strict`), `1` when not COMPLETE under `--strict`, `2` for bad usage or unreadable input. Malformed lines never stop the run — they are listed with line numbers.
+Exit codes: `0` when the input was processed (the run's status — COMPLETE, GAPS, AMBIGUOUS, INVALID — is shown in the report), `2` for bad usage or unreadable input. Malformed lines never stop the run — they are listed with line numbers. Planned (backlog #7): `--strict` to exit `1` unless COMPLETE, and `--json` machine-readable output — not available yet.
 
 ### Bank-style text alerts: the profile format
 
@@ -60,7 +57,7 @@ CR 50.00 55150.50 ts=2026-11-10T18:02:00Z
 CR 5050.00 45200.50 ts=2026-11-15T13:10:00Z
 ```
 
-Output (`npm run demo`):
+Output (`npx tsx src/cli.ts demo/sample-alerts.txt`):
 
 ```
 Shred report
@@ -89,7 +86,7 @@ Each alert is derived into a directed edge — balance-before (balance-after min
 
 ## Edge cases covered
 
-Every claim above has a test; `npm test` runs 187 of them across:
+Every claim above has a test; `npm test` runs the whole suite (one spec file per bullet below) across:
 
 - **Money parsing** — kobo/naira formats, `NGN`/`N`/`₦` prefixes, thousands commas, and rejections: negatives, 3+ decimals, `1e5`, `NaN`, overflow past 10¹⁵ kobo, stray characters (`tests/money.test.ts`).
 - **Input handling** — BOM, CRLF, tabs, blank lines, `#` comments, quoted values, empty and whitespace-only files, a 200,000-line cap with a clear message, and arbitrary fuzzed input that must never throw (`tests/parse.test.ts`, `tests/parse.property.test.ts`).
@@ -97,6 +94,7 @@ Every claim above has a test; `npm test` runs 187 of them across:
 - **Duplicates** — exact duplicates dropped with "duplicate of aN"; possible duplicates kept and flagged with both source lines; legitimate repeats like `+500, -500, +500` never merged (`tests/dedupe.test.ts`, `tests/dedupe.property.test.ts`).
 - **Reconstruction** — shuffled input with unique balances recovers the exact original order; circuits flag `START_UNKNOWN`; interleaved accounts (`acct` tags) are separated, never merged; a 100,000-edge chain reconstructs in seconds (`tests/reconstruct.test.ts`).
 - **The CLI** — stdin via `-`, per-line errors with line numbers alongside good lines, exit codes 0/1/2, and no stack trace ever (`tests/cli.test.ts`).
+- **The README itself** — every quick-start command is executed as a real subprocess and its exit code checked against this page, so documented commands cannot drift from the CLI (`tests/readme.test.ts`).
 - **Profile format** — `Credit`/`Debit` mapping via `directionWords`, amounts with commas and `₦`/`NGN` prefixes through the same money rules, optional `acct`/`ref`/`day`/`month` absent or present, malformed profile text lines listed by line number, half and out-of-range dates rejected, bad profile JSON / missing named groups / uncompilable patterns exiting 2, `--year` resolving coarse dates, year-end warnings, and the ExampleBank demo reconstructing identically to the plain demo (`tests/profile.test.ts`, `tests/parse.profile.test.ts`, `tests/cli.profile.test.ts`).
 - **Property tests** — fixed-seed fast-check: order recovery under seeded shuffles, conservation of money across deleted alerts and gaps, duplicate cleanup, and parser fuzzing (`tests/*.property.test.ts`).
 
@@ -108,6 +106,7 @@ Every claim above has a test; `npm test` runs 187 of them across:
 - Fees or auto-save moves that skip alerts appear as gaps.
 - Without timestamps or refs, ambiguous histories are reported, not resolved, and segment order after a gap is a flagged guess.
 - Only the plain format and one sample profile work out of the box.
+- No `--json` or `--strict` flags yet — they are planned (backlog #7) and will be documented here when they land.
 
 ## How AI tools were used
 
