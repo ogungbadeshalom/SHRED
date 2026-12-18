@@ -2,10 +2,9 @@ import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-// Issue #23: the demo/ samples must reproduce the four statuses. Two of them
-// (GAPS, AMBIGUOUS) need #6 and #12, which are not merged yet, so these tests
-// pin the CURRENT honest behaviour of each file and name the issue that will
-// upgrade the expectation. The demo never fakes a status (plan rule 5).
+// Issue #23: the demo/ samples must reproduce the four statuses. GAPS
+// segments still need #6 (gap filling); AMBIGUOUS counting is live since #12.
+// The demo never fakes a status (plan rule 5).
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const DEMO_RUNNER = fileURLToPath(new URL("../src/demo.ts", import.meta.url));
 
@@ -39,27 +38,28 @@ describe("demo files - one per status (issue #23)", () => {
     expect(stdout).toContain("Alerts read: 12");
   });
 
-  it("GAPS: gaps-alerts.txt reports the missing middle alert honestly (GAPS once #6 lands)", () => {
+  it("GAPS: gaps-alerts.txt flags GAPS as the headline (segments still need #6)", () => {
     const { status, stdout } = runCli([demoFile("gaps-alerts.txt")]);
     expect(status).toBe(0);
-    // Today Steps 1-2 can only diagnose: degrees prove no single trail exists.
-    // #6 replaces this assertion with segments + a "GAP: net ..." line +
-    // ORDER_UNKNOWN; until then the honest no-trail diagnosis is correct.
-    expect(stdout).toContain("Status: NO_TRAIL");
+    // The degrees prove no single trail exists, and the headline now says
+    // GAPS (issue #12 wires the status aggregation). #6 replaces the
+    // diagnosis line with segments + a "GAP: net ..." line + ORDER_UNKNOWN.
+    expect(stdout).toContain("Status: GAPS");
     expect(stdout).toContain("do not chain into one continuous history");
-    // Never fake the status: no GAP line or segment report exists yet.
+    // No segment report exists yet (that is #6's gap filling, not #12).
     expect(stdout).not.toContain("GAP:");
-    expect(stdout).not.toContain("Status: GAPS");
   });
 
-  it("AMBIGUOUS: ambiguous-alerts.txt keeps all four loop alerts, circuit flagged (AMBIGUOUS once #12 lands)", () => {
+  it("AMBIGUOUS: ambiguous-alerts.txt is flagged AMBIGUOUS, never picked silently (#12)", () => {
     const { status, stdout } = runCli([demoFile("ambiguous-alerts.txt")]);
     expect(status).toBe(0);
-    // Today: one valid ordering is shown and flagged START_UNKNOWN (circuit).
-    // #12 adds the bounded ordering counter; this assertion becomes
-    // "Status: AMBIGUOUS" then. Silently picking is what the file exists to catch.
-    expect(stdout).toContain("Status: COMPLETE");
-    expect(stdout).toContain("START_UNKNOWN");
+    // #12 landed: the bounded ordering counter finds all valid orderings of
+    // this two-loop circuit and flags AMBIGUOUS instead of picking silently.
+    expect(stdout).toContain("Status: AMBIGUOUS");
+    expect(stdout).toMatch(/valid orderings fit this data/);
+    expect(stdout).toMatch(/First divergence: position \d+/);
+    expect(stdout).toContain("NOT proven"); // no ts/day in the file
+    expect(stdout).toContain("START_UNKNOWN"); // the circuit flag stays
     // Distinct refs keep all four twins; every alert must reach the timeline.
     for (const id of ["a1", "a2", "a3", "a4"]) {
       expect(stdout).toContain(id);

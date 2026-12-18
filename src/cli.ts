@@ -15,6 +15,7 @@ import { parseText, type ParseProblem } from "./parse.js";
 import { normalise, type NormaliseProblem } from "./normalise.js";
 import { dedupe, type DedupeResult } from "./dedupe.js";
 import { reconstruct, groupByAcct, type ReconstructResult } from "./reconstruct.js";
+import { countOrderings, type AmbiguityResult } from "./ambiguity.js";
 import { formatNaira } from "./money.js";
 
 const USAGE = `usage: shred <file|-> [--allow-overdraft]
@@ -75,9 +76,11 @@ function buildReport(
   normaliseProblems: readonly NormaliseProblem[],
   dedupeResult: DedupeResult,
   perGroup: ReconstructResult[],
+  ambiguity: readonly AmbiguityResult[],
 ): string {
   const lines: string[] = [];
   const dropped = normaliseProblems.length + parseProblems.length;
+
   // Status headline by plan section 8 priority: INVALID > GAPS > AMBIGUOUS >
   // COMPLETE. Dropped alerts mean the history cannot be complete — a report
   // that said "Dropped: 2   Status: COMPLETE" would contradict itself
@@ -86,11 +89,14 @@ function buildReport(
   const flags: string[] = [];
   if (dedupeResult.removed.length > 0) flags.push("DUPLICATES");
   if (dedupeResult.possible.length > 0) flags.push("POSSIBLE_DUPLICATE");
+  const anyAmbiguous = ambiguity.some((a) => a.kind === "counted" && a.ambiguous);
   const status = dropped > 0
     ? "INVALID"
-    : perGroup.every((g) => g.kind === "trail")
-      ? "COMPLETE"
-      : "NO_TRAIL"; // gaps/statuses get their real names in a later issue
+    : perGroup.some((g) => g.kind === "no_trail")
+      ? "GAPS" // a no-trail group means alerts are missing (issue #12 wires GAPS)
+      : anyAmbiguous
+        ? "AMBIGUOUS"
+        : "COMPLETE";
   const statusText = flags.length > 0 ? `${status} (${flags.join(", ")})` : status;
 
   lines.push("Shred report");
@@ -136,6 +142,7 @@ function buildReport(
     if (g.kind === "no_trail") {
       const label = perGroup.length > 1 ? `Group ${i + 1}: ` : "";
       lines.push(`  ${label}${g.reason}.`);
+      lines.push("  Status detail: GAPS — alerts are missing between these balances.");
       return;
     }
     const label = perGroup.length > 1 ? `Timeline ${i + 1}` : "Rebuilt timeline";
@@ -147,6 +154,37 @@ function buildReport(
     });
     if (g.flags.includes("START_UNKNOWN")) {
       lines.push("  Note: circuit — the starting balance is unknowable from the data (START_UNKNOWN).");
+    }
+
+    // Step 3 (issue #12): report what the bounded ambiguity count found.
+    const amb = ambiguity[i];
+    if (amb) {
+      if (amb.kind === "skipped") {
+        lines.push(
+          `  Note: ambiguity check skipped — too many alerts (${amb.edges.toLocaleString("en-GB")} > 5,000); order not counted.`,
+        );
+      } else if (amb.ambiguous) {
+        const howMany = amb.searchComplete
+          ? `${amb.orderingCount}`
+          : `at least ${amb.orderingCount}`;
+        lines.push(`  AMBIGUOUS: ${howMany} valid orderings fit this data.`);
+        if (amb.firstDivergence) {
+          const posLabel = perGroup.length > 1 ? `Timeline ${i + 1}, position ` : "position ";
+          lines.push(
+            `    First divergence: ${posLabel}${amb.firstDivergence.position + 1} — ` +
+              `${amb.firstDivergence.alertA.id} vs ${amb.firstDivergence.alertB.id} ` +
+              `(${formatNaira(amb.firstDivergence.alertA.amount)} ${amb.firstDivergence.alertA.direction} vs ` +
+              `${formatNaira(amb.firstDivergence.alertB.amount)} ${amb.firstDivergence.alertB.direction}).`,
+          );
+        }
+        if (!amb.proven) {
+          lines.push(
+            "    The order shown is the deterministic choice, NOT proven by the data.",
+          );
+        } else {
+          lines.push("    The order shown agrees with the timestamps/dates (proven by that evidence).");
+        }
+      }
     }
   });
 
@@ -179,11 +217,18 @@ function main(): void {
   // Group by acct tag (plan section 7); reconstruct each group independently.
   const groups = groupByAcct(dedupeResult.kept);
   const perGroup: ReconstructResult[] = [];
+  const ambiguity: AmbiguityResult[] = [];
   for (const group of groups.values()) {
-    perGroup.push(reconstruct(group));
+    const result = reconstruct(group);
+    perGroup.push(result);
+    // Step 3 runs only where a single trail EXISTS: counting orderings of a
+    // gappy graph is meaningless — #6's gap filling owns that path.
+    ambiguity.push(
+      result.kind === "trail" ? countOrderings(group) : { kind: "counted", timeline: [], ambiguous: false, orderingCount: 0, searchComplete: true, evidence: { kind: "none" }, proven: false },
+    );
   }
 
-  console.log(buildReport(parsed.length, errors, problems, dedupeResult, perGroup));
+  console.log(buildReport(parsed.length, errors, problems, dedupeResult, perGroup, ambiguity));
 }
 
 try {
