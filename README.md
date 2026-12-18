@@ -18,9 +18,28 @@ The CLI reads a file or stdin:
 npx tsx src/cli.ts demo/sample-alerts.txt
 npx tsx src/cli.ts - < alerts.txt --json        # stdin, machine-readable output
 npx tsx src/cli.ts alerts.txt --strict          # exit 1 unless status is COMPLETE
+npm run demo:profile                            # ExampleBank profile format
+npm run demo:profile -- --year 2026             # resolve day/month dates to 2026
 ```
 
 Exit codes: `0` when the run is COMPLETE (or any status without `--strict`), `1` when not COMPLETE under `--strict`, `2` for bad usage or unreadable input. Malformed lines never stop the run — they are listed with line numbers.
+
+### Bank-style text alerts: the profile format
+
+Plain format is the default. For bank-style text alerts, `--profile` selects a JSON regex profile with named groups:
+
+```sh
+npx tsx src/cli.ts alerts.txt --profile profiles/examplebank.json
+npx tsx src/cli.ts alerts.txt --profile profiles/examplebank.json --year 2026
+```
+
+`profiles/examplebank.json` is the one shipped synthetic profile (a fictitious bank; no real format is encoded). It matches lines like:
+
+```
+ExampleBank: Credit NGN 25,000.00 to acct ***1234 on 03/11 by transfer. Bal NGN 61,240.50.
+```
+
+The profile's regex captures the direction word (`Credit`/`Debit` → `CR`/`DR`), the amount and the balance — both parsed by the exact same money rules as the plain format (commas, `NGN`/`N`/`₦` prefixes, typed rejections) — plus optional `acct`, `ref`, and a `day`/`month` date. A date without a year is never guessed: without `--year` it stays a coarse day-of-year key and the report warns (and warns again if the span could cross a year end); with `--year 2026` it resolves to a real date. Bad profile files — malformed JSON, a pattern that does not compile, missing required named groups — are typed errors that exit 2 with a clear message, never a stack trace.
 
 ## Before / after
 
@@ -70,7 +89,7 @@ Each alert is derived into a directed edge — balance-before (balance-after min
 
 ## Edge cases covered
 
-Every claim above has a test; `npm test` runs 120 of them across:
+Every claim above has a test; `npm test` runs 187 of them across:
 
 - **Money parsing** — kobo/naira formats, `NGN`/`N`/`₦` prefixes, thousands commas, and rejections: negatives, 3+ decimals, `1e5`, `NaN`, overflow past 10¹⁵ kobo, stray characters (`tests/money.test.ts`).
 - **Input handling** — BOM, CRLF, tabs, blank lines, `#` comments, quoted values, empty and whitespace-only files, a 200,000-line cap with a clear message, and arbitrary fuzzed input that must never throw (`tests/parse.test.ts`, `tests/parse.property.test.ts`).
@@ -78,6 +97,7 @@ Every claim above has a test; `npm test` runs 120 of them across:
 - **Duplicates** — exact duplicates dropped with "duplicate of aN"; possible duplicates kept and flagged with both source lines; legitimate repeats like `+500, -500, +500` never merged (`tests/dedupe.test.ts`, `tests/dedupe.property.test.ts`).
 - **Reconstruction** — shuffled input with unique balances recovers the exact original order; circuits flag `START_UNKNOWN`; interleaved accounts (`acct` tags) are separated, never merged; a 100,000-edge chain reconstructs in seconds (`tests/reconstruct.test.ts`).
 - **The CLI** — stdin via `-`, per-line errors with line numbers alongside good lines, exit codes 0/1/2, and no stack trace ever (`tests/cli.test.ts`).
+- **Profile format** — `Credit`/`Debit` mapping via `directionWords`, amounts with commas and `₦`/`NGN` prefixes through the same money rules, optional `acct`/`ref`/`day`/`month` absent or present, malformed profile text lines listed by line number, half and out-of-range dates rejected, bad profile JSON / missing named groups / uncompilable patterns exiting 2, `--year` resolving coarse dates, year-end warnings, and the ExampleBank demo reconstructing identically to the plain demo (`tests/profile.test.ts`, `tests/parse.profile.test.ts`, `tests/cli.profile.test.ts`).
 - **Property tests** — fixed-seed fast-check: order recovery under seeded shuffles, conservation of money across deleted alerts and gaps, duplicate cleanup, and parser fuzzing (`tests/*.property.test.ts`).
 
 ## What Shred does not do
