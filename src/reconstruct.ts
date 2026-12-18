@@ -233,8 +233,10 @@ export function reconstruct(alerts: readonly NormalisedAlert[]): ReconstructResu
  * so month/day ordering needs only that suffix. The returned month and day
  * are decimal numbers, so "09-30" vs "2025-01-01" compares chronologically
  * (Jan 1 < Sep 30) — never as raw strings, where "09-30" < "2025-01-01".
+ * Shared with ambiguity.ts (issue #40): one day rule for the whole pipeline —
+ * a year-full date never outranks a yearless MM-DD by its year.
  */
-function dayKey(day: string): { mm: number; dd: number } {
+export function dayKey(day: string): { mm: number; dd: number } {
   return {
     mm: Number.parseInt(day.slice(-5, -3), 10),
     dd: Number.parseInt(day.slice(-2), 10),

@@ -217,6 +217,12 @@ function composeReport(
         lines.push(
           `  Note: ambiguity check skipped — too many alerts (${amb.edges.toLocaleString("en-GB")} > 5,000); order not counted.`,
         );
+      } else if (amb.kind === "budget_cut") {
+        // Issue #40: the search budget cut before one full ordering was
+        // found — there is no ordering to display and no count to report.
+        lines.push(
+          "  Note: ambiguity check incomplete — the search budget ran out before one full ordering was found; order not counted.",
+        );
       } else if (amb.ambiguous) {
         const howMany = amb.searchComplete
           ? `${amb.orderingCount}`
