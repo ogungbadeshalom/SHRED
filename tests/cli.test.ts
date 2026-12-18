@@ -1,9 +1,18 @@
-﻿import { describe, it, expect } from "vitest";
+﻿import { describe, it, expect, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// Each CLI test spawns real `node --import tsx` subprocesses, and tsx cold
+// start costs 1.0-2.0s per spawn on the dev machine (measured, issue #29) —
+// the two-spawn overdraft test can reach ~5.7s when vitest's parallel forks
+// contend with those children on a 4-core box, tripping the default 5s
+// per-test timeout. Scope a generous 30s timeout to THIS FILE ONLY so the
+// default stays sharp for pure tests. A genuinely hung CLI is still bounded
+// by spawnSync's own 60s child timeout below.
+vi.setConfig({ testTimeout: 30_000 });
 
 // The CLI is exercised as a real subprocess (tsx), because exit codes and
 // stderr discipline are the contract: bad input must exit 2 with a clear
