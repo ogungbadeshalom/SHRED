@@ -97,6 +97,43 @@ describe("cli - bad usage and unreadable input (exit 2)", () => {
   });
 });
 
+describe("cli - duplicates in the report", () => {
+  it("counts removed exact duplicates, lists duplicate-of lines, and flags DUPLICATES", () => {
+    // Two alerts identical except the duplicated line: a2 is dropped as an
+    // exact duplicate of a1.
+    const input = "CR 100.00 200.00 ref=R1\nCR 100.00 200.00 ref=R1\n";
+    const { status, stdout, stderr } = run(["-"], input);
+    expect(status).toBe(0);
+    expect(stderr).toBe("");
+    expect(stdout).toContain("Duplicates removed: 1");
+    expect(stdout).toContain("duplicate of a1");
+    expect(stdout).toContain("(DUPLICATES)");
+  });
+
+  it("keeps possible duplicates in the timeline and flags POSSIBLE_DUPLICATE with both lines", () => {
+    // Identical, no ref, no ts: both kept, flagged, never dropped.
+    const input = "CR 100.00 200.00\nCR 100.00 200.00\n";
+    const { status, stdout } = run(["-"], input);
+    expect(status).toBe(0);
+    expect(stdout).toContain("Duplicates removed: 0");
+    expect(stdout).toContain("POSSIBLE_DUPLICATE");
+    expect(stdout).toContain("line 1");
+    expect(stdout).toContain("line 2");
+    // Both alerts still appear in the rebuilt timeline (never silently drop).
+    expect(stdout).toContain("a1");
+    expect(stdout).toContain("a2");
+  });
+
+  it("shows no duplicate flags for a clean run", () => {
+    const input = "CR 100.00 200.00\nDR 50.00 150.00\n";
+    const { status, stdout } = run(["-"], input);
+    expect(status).toBe(0);
+    expect(stdout).toContain("Duplicates removed: 0");
+    expect(stdout).not.toContain("DUPLICATES");
+    expect(stdout).not.toContain("POSSIBLE_DUPLICATE");
+  });
+});
+
 describe("cli - overdraft flag", () => {
   it("keeps overdrafting alerts with --allow-overdraft", () => {
     const input = "CR 100.00 50.00\n"; // before would be -50.00
