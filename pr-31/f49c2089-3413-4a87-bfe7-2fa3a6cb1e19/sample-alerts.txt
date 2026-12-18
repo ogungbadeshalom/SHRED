@@ -1,0 +1,27 @@
+# Shred demo input — synthetic data (plan rule 9: no real account numbers or names).
+#
+# One fortnight of a fictitious account. The alerts below arrived in the
+# shuffled order shown; Shred rebuilds the true chronological order from the
+# balance each alert printed. Every balance is unique, so the order is
+# provable, and the history is complete, so the status is COMPLETE.
+#
+# The true history (hidden by the shuffle):
+#   12,000.50 --CR 25,000.00--> 37,000.50 --DR 1,500.00--> 35,500.50
+#   --CR 600.00--> 36,100.50 --CR 19,000.00--> 55,100.50 --CR 50.00--> 55,150.50
+#   --DR 15,000.00--> 40,150.50 --CR 5,050.00--> 45,200.50 --DR 15,000.00--> 30,200.50
+#   --CR 300.00--> 30,500.50 --DR 300.50--> 30,200.00 --CR 15,000.00--> 45,200.00
+#   --DR 4,000.00--> 41,200.00
+#
+# Shuffled alerts:
+CR 25000.00 37000.50 ts=2026-11-03T10:15:00Z
+CR 15000.00 45200.00 ts=2026-11-21T10:00:00Z
+DR 300.50 30200.00 ts=2026-11-18T19:25:00Z
+DR 15000.00 40150.50 ts=2026-11-14T09:30:00Z
+CR 600.00 36100.50 ts=2026-11-06T08:45:00Z
+DR 1500.00 35500.50 ts=2026-11-05T14:20:00Z
+DR 4000.00 41200.00 ts=2026-11-22T09:15:00Z
+CR 300.00 30500.50 ts=2026-11-17T16:40:00Z
+DR 15000.00 30200.50 ts=2026-11-16T11:05:00Z
+CR 19000.00 55100.50 ts=2026-11-09T12:00:00Z
+CR 50.00 55150.50 ts=2026-11-10T18:02:00Z
+CR 5050.00 45200.50 ts=2026-11-15T13:10:00Z
