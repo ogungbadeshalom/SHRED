@@ -211,8 +211,11 @@ function main(): void {
   const r = runCliMain(process.argv.slice(2));
   if (r.stdout !== "") console.log(r.stdout);
   if (r.stderr !== "") process.stderr.write(r.stderr);
-  // process.exit() truncates piped output at 64 KiB (Node exits before stdout
-  // drains) — set the exit code instead and let the streams flush.
+  // process.exit() truncates piped output at 64 KiB: it does not wait for
+  // stdout to drain, so on Linux/CI (`shred f | less`) the report is cut off
+  // at exactly 64 KiB, mid-line, losing the closing notes. Set the exit code
+  // instead and let the streams flush.
+
   process.exitCode = r.exitCode;
 }
 
