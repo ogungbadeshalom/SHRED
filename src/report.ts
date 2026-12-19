@@ -26,6 +26,7 @@ import { normalise, type NormaliseProblem, type NormalisedAlert } from "./normal
 import { dedupe, type DedupeResult } from "./dedupe.js";
 import { reconstruct, groupByAcct, type ReconstructResult } from "./reconstruct.js";
 import { countOrderings, type AmbiguityResult } from "./ambiguity.js";
+import { tsCrossCheck, type TsCheckResult } from "./timestamp.js";
 import { formatNaira } from "./money.js";
 import type { Profile } from "./profile.js";
 
@@ -54,6 +55,20 @@ export type PipelineData = {
   dedupe: DedupeResult;
   perGroup: readonly ReconstructResult[];
   ambiguity: readonly AmbiguityResult[];
+  /**
+   * Step 5 (issue #13): one timestamp cross-check per group, aligned with
+   * perGroup. Entries are undefined where the check does not apply (no ts on
+   * every alert, or a segments/no-trail group — a ts break over a gap is a
+   * gap, and #6's ORDER_UNKNOWN owns ts usage there).
+   */
+  tsChecks: readonly (TsCheckResult | undefined)[];
+  /**
+   * Set when the run holds BOTH acct-tagged and untagged alerts (issue #13):
+   * the untagged group's separation is a guess the report must flag, not a
+   * proven account boundary. Value is the group index under the undefined
+   * acct key.
+   */
+  untaggedGroupIndex?: number | undefined;
   yearGiven: boolean;
 };
 
@@ -76,6 +91,17 @@ function computeStatus(data: PipelineData): { status: ReportStatus; flags: strin
     if (g.kind === "no_trail") continue;
     for (const f of g.flags) flags.push(f);
   }
+  // Step 5 (issue #13): a strict break — a ts-claimed step the chain cannot
+  // explain — is TIMESTAMP_CONFLICT. Shown, never hidden or silently
+  // resolved; the headline is untouched (a conflicted chain is still
+  // complete, and plan section 8 keeps flags under the headline).
+  const anyConflict = data.tsChecks.some(
+    (c) => c !== undefined && c.kind === "checked" && c.strictBreaks.length > 0,
+  );
+  if (anyConflict) flags.push("TIMESTAMP_CONFLICT");
+  // Issue #13: tagged and untagged alerts in one run — the untagged group's
+  // account identity is a guess, so flag it rather than silently merge.
+  if (data.untaggedGroupIndex !== undefined) flags.push("UNTAGGED_ACCOUNTS");
   const anyAmbiguous = data.ambiguity.some((a) => a.kind === "counted" && a.ambiguous);
   const status: ReportStatus = dropped > 0
     ? "INVALID"
@@ -170,7 +196,12 @@ export function runPipeline(text: string, opts: PipelineOptions = {}): PipelineR
   const groups = groupByAcct(dedupeResult.kept);
   const perGroup: ReconstructResult[] = [];
   const ambiguity: AmbiguityResult[] = [];
-  for (const group of groups.values()) {
+  const tsChecks: (TsCheckResult | undefined)[] = [];
+  let untaggedGroupIndex: number | undefined;
+  let groupIndex = 0;
+  for (const [acct, group] of groups.entries()) {
+    if (acct === undefined) untaggedGroupIndex = groupIndex;
+    groupIndex += 1;
     const result = reconstruct(group);
     perGroup.push(result);
     // Step 3 runs only where a single trail EXISTS: counting orderings of a
@@ -202,6 +233,21 @@ export function runPipeline(text: string, opts: PipelineOptions = {}): PipelineR
     ) {
       result.timeline = amb.timeline;
     }
+    // Step 5 (issue #13): cross-check ts against the balance chain — but only
+    // for a clean trail group. In a segments group a ts break lands on a gap,
+    // which Step 4 already reports honestly; counting it again as a conflict
+    // would double-report the same hole. undefined = check not applicable.
+    tsChecks.push(
+      result.kind === "trail"
+        ? tsCrossCheck(group)
+        : undefined,
+    );
+  }
+  // The flag fires only when the untagged group shares the run with TAGGED
+  // alerts: an all-untagged run is the normal single-account shape, not a
+  // guess about account identity.
+  if (untaggedGroupIndex !== undefined && groups.size === 1) {
+    untaggedGroupIndex = undefined;
   }
 
   const data: PipelineData = {
@@ -211,6 +257,8 @@ export function runPipeline(text: string, opts: PipelineOptions = {}): PipelineR
     dedupe: dedupeResult,
     perGroup,
     ambiguity,
+    tsChecks,
+    ...(untaggedGroupIndex !== undefined ? { untaggedGroupIndex } : {}),
     yearGiven: opts.year !== undefined,
   };
   const { status, flags } = computeStatus(data);
@@ -326,6 +374,7 @@ function composeReport(data: PipelineData, warnings: readonly string[]): string 
           "  Note: circuit — the starting balance is unknowable from the data (START_UNKNOWN).",
         );
       }
+      reportUntaggedNote(data, i, lines);
     } else {
       lines.push(`  ${label}:`);
       g.timeline.forEach((a, pos) => lines.push(timelineLine(pos + 1, a)));
@@ -337,6 +386,11 @@ function composeReport(data: PipelineData, warnings: readonly string[]): string 
       // Step 3 (issue #12): report what the bounded ambiguity count found.
       const amb = data.ambiguity[i];
       if (amb) reportAmbiguity(amb, lines, i, multi);
+      // Step 5 (issue #13): the timestamp cross-check verdict — when the ts
+      // order disagrees with the balance chain, show BOTH, never pick one.
+      const tsCheck = data.tsChecks[i];
+      if (tsCheck) reportTsCheck(tsCheck, g.timeline, lines);
+      reportUntaggedNote(data, i, lines);
       return;
     }
 
@@ -366,6 +420,67 @@ function timelineLine(pos: number, a: NormalisedAlert): string {
 /** Signed net as "CR x" or "DR x" (credit = the account gained). */
 function netLabel(net: bigint): string {
   return net >= 0n ? `CR ${formatNaira(net)}` : `DR ${formatNaira(-net)}`;
+}
+
+/**
+ * Step 5 verdict (issue #13): when the timestamp order has strict breaks —
+ * steps the timestamps claim but the balance chain cannot explain — render
+ * BOTH orderings side by side, never silently preferring one (plan section
+ * 7: "flag TIMESTAMP_CONFLICT and show both. Do not hide the conflict.").
+ * Rows reuse the timeline row shape, with the full ISO ts instead of a bare
+ * marker so the reader can verify the claimed order themselves.
+ */
+function reportTsCheck(
+  check: TsCheckResult,
+  timeline: readonly NormalisedAlert[],
+  lines: string[],
+): void {
+  if (check.kind === "skipped") {
+    lines.push(
+      `  Note: timestamp cross-check skipped — too many alerts (${check.edges.toLocaleString("en-GB")} > 5,000).`,
+    );
+    return;
+  }
+  if (check.strictBreaks.length === 0) return; // agrees (or ties only): nothing to report
+
+  const row = (a: NormalisedAlert): string => {
+    const when = a.ts !== undefined
+      ? `  at ${new Date(a.ts).toISOString()}`
+      : a.day !== undefined
+        ? `  (day ${a.day})`
+        : "";
+    return `      ${a.id}  ${a.direction} ${formatNaira(a.amount).padStart(12)}  ${formatNaira(a.balanceBefore)} -> ${formatNaira(a.balanceAfter)}${when}`;
+  };
+
+  lines.push(
+    "  TIMESTAMP_CONFLICT: the timestamps and the balance chain disagree — both orderings are shown, neither is chosen.",
+  );
+  lines.push("    Balance-chain order (what the balances prove):");
+  for (const a of timeline) lines.push(row(a));
+  lines.push("    Timestamp order (what the ts values claim):");
+  check.order.forEach((a, i) => {
+    lines.push(row(a));
+    // Name every strict break right where it happens in the ts order.
+    if (check.strictBreaks.includes(i)) {
+      lines.push(`        -- ts order breaks the chain after this alert (position ${i + 1}) --`);
+    }
+  });
+}
+
+/**
+ * Issue #13: when the run holds both tagged and untagged alerts, the
+ * untagged group's account identity is a guess — the flag says so instead of
+ * silently merging or silently separating.
+ */
+function reportUntaggedNote(
+  data: PipelineData,
+  groupIndex: number,
+  lines: string[],
+): void {
+  if (data.untaggedGroupIndex !== groupIndex) return;
+  lines.push(
+    "  Note: this group has no acct tag while other alerts carry one (UNTAGGED_ACCOUNTS) — treating it as its own account is a guess, not proven by the data.",
+  );
 }
 
 /** The Step 3 ambiguity verdict for one trail group (unchanged since #12). */
@@ -507,6 +622,9 @@ export function buildJsonReport(
   const timelines = data.perGroup.map((g, i) => {
     if (g.kind === "no_trail") return { kind: "no_trail", reason: g.reason };
     const amb = data.ambiguity[i];
+    const tsCheck = data.tsChecks[i];
+    const conflicted =
+      tsCheck !== undefined && tsCheck.kind === "checked" && tsCheck.strictBreaks.length > 0;
     return {
       kind: g.kind === "segments" ? "segments" : "trail",
       // Real alerts in rebuilt order (gap edges carry no alerts).
@@ -524,6 +642,19 @@ export function buildJsonReport(
           }
         : {}),
       ambiguity: amb !== undefined ? jsonAmbiguity(amb) : null,
+      // Step 5 (issue #13): present only when the ts order actually
+      // contradicts the chain — absent otherwise, so consumers never have to
+      // inspect an empty conflict object.
+      ...(conflicted && tsCheck.kind === "checked" && g.kind === "trail"
+        ? {
+            tsConflict: {
+              balanceOrder: g.timeline.map((a) => a.id),
+              tsOrder: tsCheck.order.map((a) => a.id),
+              breaks: tsCheck.breaks,
+              strictBreaks: tsCheck.strictBreaks,
+            },
+          }
+        : {}),
     };
   });
   const report = {

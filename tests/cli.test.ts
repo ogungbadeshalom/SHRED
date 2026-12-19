@@ -236,6 +236,37 @@ describe("cli - ambiguity reporting (issue #12)", () => {
     expect(stdout).not.toContain("AMBIGUOUS");
   });
 
+  it("flags TIMESTAMP_CONFLICT when the ts order contradicts the balance chain (issue #13)", () => {
+    // Chain 100 -> 200 -> 300 -> 150; ts claims a3 (11:00) before a1 (12:00).
+    const input = [
+      "CR 100.00 200.00 ts=2026-11-03T12:00:00Z",
+      "CR 100.00 300.00 ts=2026-11-03T13:00:00Z",
+      "DR 150.00 150.00 ts=2026-11-03T11:00:00Z",
+      "",
+    ].join("\n");
+    const { status, stdout, stderr } = run(["-"], input);
+    expect(status).toBe(0);
+    expect(stderr).toBe("");
+    expect(stdout).toContain("Status: COMPLETE (TIMESTAMP_CONFLICT)");
+    // Both orderings are shown, neither silently preferred.
+    expect(stdout).toContain("Balance-chain order");
+    expect(stdout).toContain("Timestamp order");
+    expect(stdout).toContain("neither is chosen");
+  });
+
+  it("flags UNTAGGED_ACCOUNTS for a run mixing tagged and untagged alerts (issue #13)", () => {
+    const input = "CR 100.00 200.00 acct=1111\nCR 50.00 250.00\n";
+    const { status, stdout, stderr } = run(["-"], input);
+    expect(status).toBe(0);
+    expect(stderr).toBe("");
+    expect(stdout).toContain("Status: COMPLETE (UNTAGGED_ACCOUNTS)");
+    // The untagged group's note appears under its own timeline block.
+    expect(stdout).toContain("this group has no acct tag");
+    // The groups stay separate.
+    expect(stdout).toContain("Timeline 1");
+    expect(stdout).toContain("Timeline 2");
+  });
+
   it("says counting was skipped for a group over 5,000 edges", () => {
     // 6,001-edge unique chain — valid but above the counting cap. Alert i
     // moves balance (i+1) -> (i+2) in naira; the chain starts at 1.00.
