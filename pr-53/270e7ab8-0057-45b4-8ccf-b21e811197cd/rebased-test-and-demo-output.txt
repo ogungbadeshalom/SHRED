@@ -1,0 +1,315 @@
+=== npm test after rebase onto origin/main (88ed580) — 21 files, 293 tests, exit 0
+ ✓ tests/cli.test.ts > cli - happy path > prints the report timeline for the demo file and exits 0 4768ms
+ ✓ tests/demo.test.ts > demo files - one per status (issue #23) > COMPLETE: sample-alerts.txt reconstructs the shuffled history exactly 4278ms
+ ✓ tests/cli.json.test.ts > cli --json > prints a parseable JSON report for the demo file and exits 0 4498ms
+ ✓ tests/demo.test.ts > demo files - one per status (issue #23) > GAPS: gaps-alerts.txt reports segments + a GAP line with the net movement (#6) 2214ms
+ ✓ tests/cli.test.ts > cli - happy path > reads stdin when given - 2568ms
+ ✓ tests/cli.json.test.ts > cli --json > emits ALL money as kobo strings plus formatted naira strings (bigint-safe, never a serialisation failure) 2630ms
+ ✓ tests/demo.test.ts > demo files - one per status (issue #23) > AMBIGUOUS: ambiguous-alerts.txt is flagged AMBIGUOUS, never picked silently (#12) 3032ms
+ ✓ tests/cli.test.ts > cli - happy path > shows parse problems with line numbers and still processes good lines 3664ms
+ ✓ tests/cli.json.test.ts > cli --json > lists parse problems with line numbers and still processes good lines 3473ms
+ ✓ tests/demo.test.ts > demo files - one per status (issue #23) > INVALID: invalid-alerts.txt lists each bad line with its line number and still reports the remainder 4134ms
+ ✓ tests/cli.test.ts > cli - bad usage and unreadable input (exit 2) > exits 2 with a clear message when no argument is given 3726ms
+ ✓ tests/demo.test.ts > demo files - one per status (issue #23) > npm run demo prints one banner + one report (with a Status headline) per file 2324ms
+ ✓ tests/cli.test.ts > cli - bad usage and unreadable input (exit 2) > exits 2 with a clear message when the file does not exist 2381ms
+ ✓ tests/cli.json.test.ts > cli --json > reports the same data as the text report (equivalence) 5774ms
+ ✓ tests/cli.json.test.ts > cli --json > keeps stderr clean and never prints a stack trace for garbage input 1763ms
+ ✓ tests/cli.test.ts > cli - bad usage and unreadable input (exit 2) > exits 2 on an unknown flag 2023ms
+ ✓ tests/cli.json.test.ts > cli --json > reports duplicates with lines in JSON 1274ms
+ ✓ tests/cli.test.ts > cli - bad usage and unreadable input (exit 2) > never prints a stack trace for garbage input 1102ms
+ ✓ tests/cli.test.ts > cli - bad usage and unreadable input (exit 2) > does not claim COMPLETE when alerts were dropped 1407ms
+ ✓ tests/cli.json.test.ts > cli --json > handles empty stdin: exit 0, COMPLETE, no timelines 1527ms
+ ✓ tests/cli.test.ts > cli - duplicates in the report > counts removed exact duplicates, lists duplicate-of lines, and flags DUPLICATES 830ms
+ ✓ tests/cli.json.test.ts > cli --json > exit 2 with stderr message and NO stdout JSON on bad usage 1177ms
+ ✓ tests/cli.test.ts > cli - duplicates in the report > keeps possible duplicates in the timeline and flags POSSIBLE_DUPLICATE with both lines 1379ms
+ ✓ tests/demo.test.ts > demo and CLI share one report (issue #42) > each demo file's block is byte-identical to the CLI's stdout for that file 7173ms
+ ✓ tests/demo.test.ts > demo and CLI share one report (issue #42) > the pipeline + report live in exactly one src file (no re-implementations) 3ms
+ ✓ tests/cli.json.test.ts > cli --json > exit 2 with stderr message and NO stdout JSON on unreadable input 1157ms
+ ✓ tests/cli.test.ts > cli - duplicates in the report > shows no duplicate flags for a clean run 1438ms
+ ✓ tests/cli.profile.test.ts > cli --profile > parses the ExampleBank demo file and reconstructs the timeline, exit 0 1116ms
+ ✓ tests/cli.json.test.ts > cli --json > exit 2 with a clear message when the input exceeds the line cap (no report, no stack trace) 2714ms
+ ✓ tests/cli.test.ts > cli - overdraft flag > keeps overdrafting alerts with --allow-overdraft 2892ms
+ ✓ tests/cli.json.test.ts > cli --strict > exits 0 under --strict when the status is COMPLETE 1882ms
+ ✓ tests/cli.profile.test.ts > cli --profile > equivalence: profile demo reconstructs identically to the plain demo 2749ms
+ ✓ tests/cli.test.ts > cli - ambiguity reporting (issue #12) > flags AMBIGUOUS for the demo ambiguous file with the divergence shown 1295ms
+ ✓ tests/cli.json.test.ts > cli --strict > exits 0 under --strict even with the DUPLICATES flag (status is still COMPLETE) 954ms
+ ✓ tests/cli.profile.test.ts > cli --profile > exit 2, clear message, no stack trace when the profile file is missing 1206ms
+ ✓ tests/cli.test.ts > cli - ambiguity reporting (issue #12) > flags AMBIGUOUS for the two-valid-orderings input and shows the divergence 1235ms
+ ✓ tests/cli.profile.test.ts > cli --profile > exit 2 for bad profile JSON 1730ms
+ ✓ tests/cli.test.ts > cli - ambiguity reporting (issue #12) > shows GAPS and AMBIGUOUS together with GAPS as the headline 1367ms
+ ✓ tests/cli.json.test.ts > cli --strict > exits 1 under --strict on GAPS input; 0 without --strict 2736ms
+ ✓ tests/cli.profile.test.ts > cli --profile > exit 2 for a profile missing a required named group 831ms
+ ✓ tests/cli.test.ts > cli - ambiguity reporting (issue #12) > does not flag AMBIGUOUS for the unique demo file 872ms
+ ✓ tests/cli.json.test.ts > cli --strict > exits 1 under --strict on AMBIGUOUS input 1078ms
+ ✓ tests/cli.profile.test.ts > cli --profile > per-line profile failures do not stop the run 1099ms
+ ✓ tests/cli.json.test.ts > cli --strict > exits 1 under --strict when alerts were dropped (INVALID) 611ms
+ ✓ tests/cli.test.ts > cli - ambiguity reporting (issue #12) > says counting was skipped for a group over 5,000 edges 1228ms
+ ✓ tests/cli.profile.test.ts > cli --year > rejects a non-4-digit year with exit 2 934ms
+ ✓ tests/cli.json.test.ts > cli --strict > exits 1 under --strict --json while stdout stays valid JSON 823ms
+ ✓ tests/cli.profile.test.ts > cli --year > with --year, coarse day keys resolve and no coarse warning appears 979ms
+ ✓ tests/cli.json.test.ts > cli --strict > empty stdin under --strict is COMPLETE, so exit 0 972ms
+ ✓ tests/cli.profile.test.ts > cli --year > without --year, coarse day keys warn; a single distinct key does not warn about year-end 964ms
+ ✓ tests/cli.profile.test.ts > cli --year > a single distinct coarse key warns coarse but not about year-end crossing 740ms
+ ✓ tests/cli.json.test.ts > cli --strict > exit 2 still wins under --strict for bad usage and unreadable input 1984ms
+ ✓ tests/cli.profile.test.ts > cli --year > full YYYY-MM-DD dates neither warn nor need --year 1066ms
+ ✓ tests/cli.test.ts > cli - ambiguity reporting (issue #12) > reconstructs 100,000 edges in seconds and skips counting above the cap 5080ms
+ ✓ tests/cli.profile.test.ts > cli --year > --year also resolves profile-format coarse dates 1138ms
+ ✓ tests/cli.profile.test.ts > cli - plain format stays the default > no --profile flag still parses plain input exactly as before 1211ms
+ ✓ tests/parse.test.ts > parseText - basic parsing > parses a minimal line with no optional fields 10ms
+ ✓ tests/parse.test.ts > parseText - basic parsing > parses a full line with key=value tokens in any order 4ms
+ ✓ tests/parse.test.ts > parseText - basic parsing > ignores unknown key=value keys rather than failing 1ms
+ ✓ tests/parse.test.ts > parseText - basic parsing > assigns ids from input order (a1, a2, ...) 1ms
+ ✓ tests/parse.test.ts > parseText - basic parsing > keeps the raw source line 1ms
+ ✓ tests/parse.test.ts > parseText - basic parsing > parses currency-prefixed amounts 1ms
+ ✓ tests/parse.test.ts > parseText - basic parsing > rejoins a currency prefix before the balance too 1ms
+ ✓ tests/parse.test.ts > parseText - basic parsing > rejoins currency prefixes on both amount and balance 1ms
+ ✓ tests/parse.test.ts > parseText - whitespace and comments > handles CRLF line endings 1ms
+ ✓ tests/parse.test.ts > parseText - whitespace and comments > strips a UTF-8 BOM 1ms
+ ✓ tests/parse.test.ts > parseText - whitespace and comments > treats tabs as whitespace separators 1ms
+ ✓ tests/parse.test.ts > parseText - whitespace and comments > skips blank lines and keeps line numbers true to the source 2ms
+ ✓ tests/parse.test.ts > parseText - whitespace and comments > ignores # comments, including indented ones 1ms
+ ✓ tests/parse.test.ts > parseText - whitespace and comments > trims whitespace-padded direction tokens 0ms
+ ✓ tests/parse.test.ts > parseText - empty input > returns empty results for an empty string 0ms
+ ✓ tests/parse.test.ts > parseText - empty input > returns empty results for whitespace-only input 0ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > reports each malformed line with its line number and keeps good lines 1ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > reports a negative amount as a per-line error, not a throw 1ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > rejects amount = 0 as a per-line error with its line number 1ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > rejects a currency-prefixed zero amount 1ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > reports an amount with 3 decimals as an error 1ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > reports a bad ts value as an error 0ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > rejects ts with an impossible month (would be NaN) 1ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > rejects ts with an impossible day (would roll over) 1ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > rejects ts with an impossible hour 24 (would roll over) 1ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > accepts valid ts with fractional seconds 0ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > accepts valid ts with a +00:00 offset 0ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > rejects a date-only value on ts (ts must be full ISO UTC) 1ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > reports a duplicate key=value token as an error 1ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > reports a key=value token missing its value as an error 0ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > strips paired double quotes around a ref value 0ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > strips paired double quotes around a money amount 0ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > reports a malformed lone quote as a per-line error 1ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > reports an unterminated quoted value as a per-line error 0ms
+ ✓ tests/parse.test.ts > parseText - malformed lines > never throws on arbitrary garbage 1ms
+ ✓ tests/parse.test.ts > parseText - day and acct fields > parses date=YYYY-MM-DD into day 1ms
+ ✓ tests/parse.test.ts > parseText - day and acct fields > parses date=MM-DD into day 2ms
+ ✓ tests/parse.test.ts > parseText - day and acct fields > rejects an invalid date value 1ms
+ ✓ tests/parse.test.ts > parseText - day and acct fields > parses acct as an opaque tag 1ms
+ ✓ tests/parse.test.ts > parseText - line cap > accepts exactly 200,000 lines when newline-terminated 2386ms
+ ✓ tests/parse.test.ts > parseText - line cap > caps at 200,000 lines with a clear error 168ms
+ ✓ tests/dedupe.test.ts > dedupe - exact duplicates with ref > drops an extra alert sharing direction, amount, balanceAfter and ref, reporting 'duplicate of aN' 6ms
+ ✓ tests/dedupe.test.ts > dedupe - exact duplicates with ref > keeps the FIRST occurrence and chains later copies to it 1ms
+ ✓ tests/dedupe.test.ts > dedupe - possible duplicates (no ref, no ts) > KEEPS both identical ref-less ts-less alerts and reports them as one group with both lines 1ms
+ ✓ tests/dedupe.test.ts > dedupe - possible duplicates (no ref, no ts) > does not flag a possible group when ts distinguishes the pair (exact-dup rule instead) 1ms
+ ✓ tests/dedupe.test.ts > dedupe - legitimate repeats are never merged > keeps +500, -500, +500 intact when the two +500 edges carry different refs 3ms
+ ✓ tests/dedupe.test.ts > dedupe - legitimate repeats are never merged > keeps the repeat when ts differs instead of ref 1ms
+ ✓ tests/dedupe.test.ts > dedupe - legitimate repeats are never merged > never merges identical alerts whose refs differ 1ms
+ ✓ tests/dedupe.test.ts > dedupe - legitimate repeats are never merged > never merges alerts with the same ref but different ts 1ms
+ ✓ tests/dedupe.test.ts > dedupe - legitimate repeats are never merged > never merges a ref'd alert with a bare one, even when otherwise identical 1ms
+ ✓ tests/dedupe.test.ts > dedupe - legitimate repeats are never merged > flags the no-ref/no-ts repeat as POSSIBLE_DUPLICATE (kept, never dropped) 1ms
+ ✓ tests/dedupe.test.ts > dedupe - accounts are never compared > keeps identical alerts that belong to different acct groups 1ms
+ ✓ tests/dedupe.test.ts > dedupe - accounts are never compared > never flags possible duplicates across acct groups, even with no ref or ts 1ms
+ ✓ tests/dedupe.test.ts > dedupe - accounts are never compared > still flags possible duplicates within one acct group 1ms
+ ✓ tests/dedupe.test.ts > dedupe - the survivor carries the richest ts/day (issue #25, bug 2) > carries the later copy's ts onto the kept first occurrence 1ms
+ ✓ tests/dedupe.test.ts > dedupe - the survivor carries the richest ts/day (issue #25, bug 2) > carries the later copy's day onto the kept first occurrence 0ms
+ ✓ tests/dedupe.test.ts > dedupe - the survivor carries the richest ts/day (issue #25, bug 2) > carries both ts and day when only the later copy has them 1ms
+ ✓ tests/dedupe.test.ts > dedupe - the survivor carries the richest ts/day (issue #25, bug 2) > keeps the first occurrence unchanged when it already has the ts 0ms
+ ✓ tests/dedupe.test.ts > dedupe - the survivor carries the richest ts/day (issue #25, bug 2) > does not overwrite the survivor's own ts with a different one 0ms
+ ✓ tests/dedupe.test.ts > dedupe - the survivor carries the richest ts/day (issue #25, bug 2) > after carrying ts, a later same-ref alert with a DIFFERENT ts is a different event 1ms
+ ✓ tests/dedupe.test.ts > dedupe - the survivor carries the richest ts/day (issue #25, bug 2) > after carrying ts, a later same-ref alert with the SAME ts is still a duplicate 1ms
+ ✓ tests/dedupe.test.ts > dedupe - the survivor carries the richest ts/day (issue #25, bug 2) > carries day on the no-ref same-ts exact pair too 1ms
+ ✓ tests/dedupe.test.ts > dedupe - performance (twin lookup is not quadratic) [perf] > dedupes 200,000 identical bare alerts within budget [perf] 996ms
+ ✓ tests/dedupe.test.ts > dedupe - performance (twin lookup is not quadratic) [perf] > dedupes 200,000 distinct-ref alerts within budget [perf] 1350ms
+ ✓ tests/parse.test.ts > parseText - line cap > accepts exactly 200,000 lines 2344ms
+ ✓ tests/dedupe.test.ts > dedupe - performance (twin lookup is not quadratic) [perf] > dedupes 200,000 distinct-ts ref-less alerts within budget [perf] 897ms
+ ✓ tests/readme.test.ts > readme quick-start contract > quick-start fence actually contains cli.ts commands to check 4ms
+ ✓ tests/readme.test.ts > readme quick-start contract > every quick-start command runs as documented 7189ms
+ ✓ tests/parse.test.ts > parseText - line cap > rejects 200,001 newline-terminated lines, counting 200,001 56ms
+ ✓ tests/parse.test.ts > parseText - quoted-input hard shapes > reports a quote inside a value as BAD_QUOTE 1ms
+ ✓ tests/parse.test.ts > parseText - quoted-input hard shapes > reports an empty quoted value as EMPTY_VALUE 1ms
+ ✓ tests/parse.test.ts > parseText - quoted-input hard shapes > parses a quoted balance 0ms
+ ✓ tests/parse.test.ts > parseText - quoted-input hard shapes > parses both money fields quoted 0ms
+ ✓ tests/parse.test.ts > parseText - later comma-group violations > rejects a misgrouped later group after the NGN prefix 1ms
+ ✓ tests/parse.test.ts > parseText - later comma-group violations > rejects a misgrouped third group with decimals 4ms
+ ✓ tests/parse.test.ts > parseText - later comma-group violations > rejects a comma directly after the currency prefix as stray 1ms
+ ✓ tests/parse.test.ts > parseText - bounded problem messages > truncates the echoed value in a BAD_DIRECTION message 474ms
+ ✓ tests/dedupe.test.ts > dedupe - performance (twin lookup is not quadratic) [perf] > dedupes 200,000 copies of one ref'd alert within budget [perf] 735ms
+ ✓ tests/parse.test.ts > parseText - bounded problem messages > truncates the echoed value in a BAD_TOKEN message 461ms
+ ✓ tests/readme.test.ts > readme quick-start contract > README does not document a test count that can drift 1ms
+ ✓ tests/readme.test.ts > readme quick-start contract > before/after output block matches actual CLI output on the demo file 575ms
+ ✓ tests/parse.test.ts > parseText - bounded problem messages > truncates the echoed value in a BAD_TS message 477ms
+ ✓ tests/dedupe.test.ts > dedupe - performance (twin lookup is not quadratic) [perf] > dedupes 100k bare + 100k distinct-ref interleaved within budget [perf] 866ms
+ ✓ tests/dedupe.test.ts > dedupe - empty input > returns empty everything for no alerts 1ms
+ ✓ tests/parse.test.ts > parseText - bounded problem messages > truncates the echoed value in a BAD_DATE message 411ms
+ ✓ tests/parse.test.ts > parseText - bounded problem messages > truncates the echoed value in a EMPTY_VALUE message 469ms
+ ✓ tests/parse.test.ts > parseText - date= real calendar days > rejects 02-30 (February never has 30 days) 1ms
+ ✓ tests/parse.test.ts > parseText - date= real calendar days > rejects 04-31 (April has 30 days) 1ms
+ ✓ tests/parse.test.ts > parseText - date= real calendar days > rejects 2025-02-29 (2025 is not a leap year) 0ms
+ ✓ tests/parse.test.ts > parseText - date= real calendar days > still accepts the genuine leap day 2024-02-29 0ms
+ ✓ tests/parse.test.ts > parseText - date= real calendar days > accepts yearless 02-29 (real in some year; no year to invalidate it) 0ms
+ ✓ tests/parse.test.ts > parseText - ts canonical form and truncation > truncates a >3-digit fraction to milliseconds 1ms
+ ✓ tests/parse.test.ts > parseText - ts canonical form and truncation > survives the round-trip at the second boundary (.9999Z) 1ms
+ ✓ tests/parse.test.ts > parseText - ts canonical form and truncation > accepts a -00:00 offset as UTC 0ms
+ ✓ tests/parse.test.ts > parseText - ts canonical form and truncation > keeps a fraction without Z malformed (BAD_TS) 1ms
+ ✓ tests/cli.fuzz.test.ts > cli - property D (fuzz the full CLI path) > arbitrary text through the text CLI never throws; exit is 0/1/2 with clean output 123ms
+ ✓ tests/cli.fuzz.test.ts > cli - property D (fuzz the full CLI path) > arbitrary text through --json is always a parseable report or a clean exit-2 message 114ms
+ ✓ tests/cli.fuzz.test.ts > cli - property D (fuzz the full CLI path) > arbitrary lines joined into one input produce a bounded, valid run (no hang, no crash) 70ms
+ ✓ tests/cli.fuzz.test.ts > cli - property D (fuzz the full CLI path) > every status the run computes maps to the documented exit code with --strict 71ms
+ ✓ tests/money.test.ts > parseKobo - valid amounts > parses whole naira with 0 decimals 5ms
+ ✓ tests/money.test.ts > parseKobo - valid amounts > parses 1 decimal place 1ms
+ ✓ tests/money.test.ts > parseKobo - valid amounts > parses 2 decimal places 0ms
+ ✓ tests/money.test.ts > parseKobo - valid amounts > parses thousands commas 2ms
+ ✓ tests/money.test.ts > parseKobo - valid amounts > parses the NGN prefix 1ms
+ ✓ tests/money.test.ts > parseKobo - valid amounts > parses the N prefix 0ms
+ ✓ tests/money.test.ts > parseKobo - valid amounts > parses the naira sign prefix 1ms
+ ✓ tests/money.test.ts > parseKobo - valid amounts > parses correctly grouped thousands commas 1ms
+ ✓ tests/money.test.ts > parseKobo - valid amounts > is case-insensitive on the currency prefix 0ms
+ ✓ tests/money.test.ts > parseKobo - valid amounts > trims surrounding whitespace 1ms
+ ✓ tests/money.test.ts > parseKobo - valid amounts > accepts a JS number with at most 2 decimals 0ms
+ ✓ tests/money.test.ts > parseKobo - valid amounts > accepts exactly 10^15 kobo (the cap, inclusive) 0ms
+ ✓ tests/money.test.ts > parseKobo - rejections > rejects empty string 1ms
+ ✓ tests/money.test.ts > parseKobo - rejections > rejects whitespace-only string 0ms
+ ✓ tests/money.test.ts > parseKobo - rejections > rejects negatives 0ms
+ ✓ tests/money.test.ts > parseKobo - rejections > rejects amount = 0 1ms
+ ✓ tests/money.test.ts > parseKobo - rejections > rejects 3+ decimals 1ms
+ ✓ tests/money.test.ts > parseKobo - rejections > rejects the string NaN 0ms
+ ✓ tests/money.test.ts > parseKobo - rejections > rejects a JS NaN 0ms
+ ✓ tests/money.test.ts > parseKobo - rejections > rejects exponent notation 0ms
+ ✓ tests/money.test.ts > parseKobo - rejections > rejects more than 10^15 kobo 0ms
+ ✓ tests/money.test.ts > parseKobo - rejections > rejects stray characters 0ms
+ ✓ tests/money.test.ts > parseKobo - rejections > rejects malformed comma grouping 1ms
+ ✓ tests/money.test.ts > parseKobo - rejections > carries the caller's line number on the error 1ms
+ ✓ tests/money.test.ts > parseKobo - rejections > truncates the echoed value in every error message 2287ms
+ ✓ tests/money.test.ts > formatNaira > formats zero 1ms
+ ✓ tests/money.test.ts > formatNaira > formats kobo-only amounts 0ms
+ ✓ tests/money.test.ts > formatNaira > formats whole naira 0ms
+ ✓ tests/money.test.ts > formatNaira > formats thousands separators 0ms
+ ✓ tests/money.test.ts > formatNaira > formats large values 0ms
+ ✓ tests/money.test.ts > formatNaira > formats negative values with a sign 0ms
+ ✓ tests/cli.fuzz.test.ts > cli - property D (fuzz the full CLI path) > an over-cap line count is rejected with exit 2, never a crash or a hang 134ms
+ ✓ tests/reconstruct.test.ts > reconstruct - single trail from shuffled input > recovers the true order of a shuffled history with unique balances 5ms
+ ✓ tests/reconstruct.test.ts > reconstruct - single trail from shuffled input > orders a two-edge chain with a shared middle balance 1ms
+ ✓ tests/reconstruct.test.ts > reconstruct - single trail from shuffled input > handles a single alert 1ms
+ ✓ tests/reconstruct.test.ts > reconstruct - single trail from shuffled input > keeps legitimate repeated edges (same balances twice) as distinct trail steps 3ms
+ ✓ tests/reconstruct.test.ts > reconstruct - zero balance is a valid node > reconstructs a full pipeline history that hits balance 0.00 mid-way 4ms
+ ✓ tests/reconstruct.test.ts > reconstruct - zero balance is a valid node > reconstructs a single full-withdrawal alert ending at 0.00 1ms
+ ✓ tests/reconstruct.test.ts > reconstruct - no single trail becomes gap filling (issue #6) > fills a disconnected graph with gaps instead of rejecting it 4ms
+ ✓ tests/reconstruct.test.ts > reconstruct - no single trail becomes gap filling (issue #6) > fills two nodes with d=+1 (two starts) into segments with gaps 1ms
+ ✓ tests/reconstruct.test.ts > reconstruct - no single trail becomes gap filling (issue #6) > fills a graph where degrees are impossible (two -1, no +1) into segments 1ms
+ ✓ tests/reconstruct.test.ts > reconstruct - circuit (all d=0) > flags START_UNKNOWN and starts at the earliest-ts alert when ts present 1ms
+ ✓ tests/reconstruct.test.ts > reconstruct - circuit (all d=0) > breaks ts ties by input line: same alerts in two orders give the same start (issue #19) 1ms
+ ✓ tests/reconstruct.test.ts > reconstruct - circuit (all d=0) > starts at the smallest balance node when no ts or day exists 1ms
+ ✓ tests/reconstruct.test.ts > reconstruct - circuit (all d=0) > starts at the earliest day when only day (no ts) is present 3ms
+ ✓ tests/reconstruct.test.ts > reconstruct - circuit (all d=0) > compares mixed day forms chronologically, never as raw strings 1ms
+ ✓ tests/reconstruct.test.ts > reconstruct - circuit (all d=0) > orders all-YYYY-MM-DD groups by (month, day) too — the year is not part of the key 0ms
+ ✓ tests/reconstruct.test.ts > reconstruct - grouping by acct > separates two interleaved accounts into distinct groups 1ms
+ ✓ tests/reconstruct.test.ts > reconstruct - performance (no stack overflow) > reconstructs a 100,000-edge chain iteratively [perf] 1615ms
+ ✓ tests/reconstruct.property.test.ts > reconstruct - property A (random valid history, exact order recovered) > recovers the exact original order for every generated history 221ms
+ ✓ tests/reconstruct.property.test.ts > reconstruct - property A (random valid history, exact order recovered) > recovers the order even when the shuffle is the identity (already sorted pile) 1ms
+ ✓ tests/dedupe.property.test.ts > dedupe - property C (exact duplicates with ref) > removes every injected copy, keeps the original sequence, and points each removal at a kept alert 157ms
+ ✓ tests/gaps.property.test.ts > reconstruct - property B (deleted middle alerts, gaps conserve money) > returns only input alerts and closes the money story for every case 252ms
+ ✓ tests/gaps.property.test.ts > reconstruct - property B (deleted middle alerts, gaps conserve money) > first alert deleted: a valid shorter trail, no crash, same invariants 51ms
+ ✓ tests/gaps.property.test.ts > reconstruct - property B (deleted middle alerts, gaps conserve money) > last alert deleted: a valid shorter trail, no crash, same invariants 47ms
+ ✓ tests/ambiguity.test.ts > countOrderings - the named two-valid-orderings case (plan section 9) > reports AMBIGUOUS for +500, -500, +500 and never picks silently 16ms
+ ✓ tests/ambiguity.test.ts > countOrderings - the named two-valid-orderings case (plan section 9) > reports the EARLIEST position where any two orderings differ (circuit with two parallel legs) 3ms
+ ✓ tests/ambiguity.test.ts > countOrderings - exactly one ordering (regression guard) > does not flag AMBIGUOUS when the history is provably unique 3ms
+ ✓ tests/ambiguity.test.ts > countOrderings - caps and budgets (issue #12) > skips counting for groups above 5,000 edges and says so 44ms
+ ✓ tests/ambiguity.test.ts > countOrderings - caps and budgets (issue #12) > reports 'at least N' without hanging when the ordering cap is hit 11ms
+ ✓ tests/ambiguity.test.ts > countOrderings - caps and budgets (issue #12) > respects the step budget: a small budget on a small graph reports 'at least N' 1ms
+ ✓ tests/ambiguity.test.ts > countOrderings - caps and budgets (issue #12) > respects the step budget on a hostile graph and still terminates 3ms
+ ✓ tests/ambiguity.test.ts > countOrderings - ts/day evidence > chooses the ordering that agrees with ts and marks it proven 2ms
+ ✓ tests/ambiguity.test.ts > countOrderings - ts/day evidence > chooses the ordering that agrees with day when only day is present 1ms
+ ✓ tests/ambiguity.test.ts > countOrderings - ts/day evidence > reports the deterministic choice as NOT proven when evidence conflicts 2ms
+ ✓ tests/ambiguity.test.ts > countOrderings - ts/day evidence > does not use ts evidence when only SOME alerts have it 1ms
+ ✓ tests/parse.property.test.ts > parseText - property D (never throws) > returns a result (never throws) for arbitrary text 109ms
+ ✓ tests/parse.property.test.ts > parseText - property D (never throws) > never throws on arbitrary lines joined into one input 46ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - direction mapping > maps Credit -> CR via default directionWords 8ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - direction mapping > maps Debit -> DR case-insensitively (debit works too) 1ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - direction mapping > custom directionWords map their own words 1ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - direction mapping > an unknown direction word is a per-line error; good lines still parse 4ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - money via parseKobo > amounts with commas and 2 decimals parse to kobo 1ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - money via parseKobo > ₦ and NGN prefixes carry over from parseKobo 2ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - money via parseKobo > zero balance is legitimate (parity with plain), zero amount is not 1ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - money via parseKobo > typed money rejections become per-line problems with line numbers 2ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - optional fields > full ExampleBank line: all optional groups captured 2ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - optional fields > optional fields absent: alert parses without them 1ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - optional fields > a non-matching line is a per-line problem; good lines still parse 1ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - optional fields > half a date (day without month) is a per-line problem 1ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - optional fields > out-of-range month or day is a per-line problem 1ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - optional fields > impossible calendar days are rejected (profile form) 1ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - bounded problem messages > truncates the echoed capture in a PROFILE_BAD_DIRECTION message 12ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - bounded problem messages > truncates the echoed capture in a money capture (profileMoney) message 7ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - bounded problem messages > truncates the echoed capture in a PROFILE_BAD_DATE half date message 14ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - bounded problem messages > truncates the echoed capture in a PROFILE_BAD_DATE range message 29ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - input shape parity with plain > BOM, CRLF, blank lines and # comments are handled like plain format 1ms
+ ✓ tests/parse.profile.test.ts > parseText with profile - input shape parity with plain > ids are assigned a1..aN over parsed alerts 0ms
+ ✓ tests/parse.profile.test.ts > resolveDayYears > resolves coarse MM-DD keys to YYYY-MM-DD with the given year 1ms
+ ✓ tests/parse.profile.test.ts > resolveDayYears > leaves full YYYY-MM-DD keys untouched 2ms
+ ✓ tests/parse.profile.test.ts > resolveDayYears > returns alerts without day keys unchanged and does not mutate input 1ms
+ ✓ tests/gaps.test.ts > gap filling - one alert deleted from the middle > cuts the trail into two segments around one gap with the right net 11ms
+ ✓ tests/gaps.test.ts > gap filling - one alert deleted from the middle > reports the net movement as credit or debit from the balance jump 1ms
+ ✓ tests/gaps.test.ts > gap filling - three alerts deleted > merges consecutive deletions and cannot see a deleted LAST alert 1ms
+ ✓ tests/gaps.test.ts > gap filling - three alerts deleted > splits gaps per break when three separate middle holes exist 2ms
+ ✓ tests/gaps.test.ts > gap filling - deleted alerts touching the same balance > merges two consecutive deletions into one gap (X->Y, Y->Z) 1ms
+ ✓ tests/gaps.test.ts > gap filling - deleted alerts touching the same balance > reports two gaps when two holes leave the same balance X 1ms
+ ✓ tests/gaps.test.ts > gap filling - first or last alert deleted is NOT detectable > returns a valid shorter trail when the FIRST alert is deleted (no crash) 1ms
+ ✓ tests/gaps.test.ts > gap filling - first or last alert deleted is NOT detectable > returns a valid shorter trail when the LAST alert is deleted (no crash) 1ms
+ ✓ tests/gaps.test.ts > gap filling - disconnected components > chains two balanced circuits with gap edges and flags START_UNKNOWN 23ms
+ ✓ tests/gaps.test.ts > gap filling - disconnected components > does not add spurious chain edges when pairing already joined the components 1ms
+ ✓ tests/gaps.test.ts > gap filling - ts/day evidence proves segment order > does NOT flag ORDER_UNKNOWN when every alert has ts and the order agrees 1ms
+ ✓ tests/gaps.test.ts > gap filling - ts/day evidence proves segment order > flags ORDER_UNKNOWN when ts evidence is incomplete (some alerts lack ts) 0ms
+ ✓ tests/gaps.test.ts > gap filling - ts/day evidence proves segment order > uses day evidence the same way 1ms
+ ✓ tests/gaps.test.ts > gap filling - never invents transactions > every alert in the result came from the input, exactly once each 1ms
+ ✓ tests/normalise.test.ts > normalise - balanceBefore derivation > derives balanceBefore = balanceAfter - signed for a credit 6ms
+ ✓ tests/normalise.test.ts > normalise - balanceBefore derivation > derives balanceBefore = balanceAfter - signed for a debit 14ms
+ ✓ tests/normalise.test.ts > normalise - balanceBefore derivation > handles a balance of exactly zero (not negative) 4ms
+ ✓ tests/normalise.test.ts > normalise - balanceBefore derivation > keeps an alert whose balanceAfter is exactly 0.00 2ms
+ ✓ tests/normalise.test.ts > normalise - balanceBefore derivation > keeps an alert whose balanceBefore is exactly 0.00 4ms
+ ✓ tests/normalise.test.ts > normalise - negative balance rejection > rejects an alert whose derived balanceBefore is negative, with its line number 2ms
+ ✓ tests/normalise.test.ts > normalise - negative balance rejection > keeps overdrafting alerts when allowOverdraft is set 1ms
+ ✓ tests/normalise.test.ts > normalise - ids and line numbers > reassigns ids a1..aN over surviving alerts in input order 1ms
+ ✓ tests/normalise.test.ts > normalise - ids and line numbers > carries optional fields (ts, day, ref, acct) through untouched 1ms
+ ✓ tests/normalise.test.ts > normalise - empty input > returns empty results for no alerts 1ms
+ ✓ tests/report.test.ts > runPipeline — shared pipeline + report (issue #42) > prints the full CLI report shape for a COMPLETE run 9ms
+ ✓ tests/report.test.ts > runPipeline — shared pipeline + report (issue #42) > appends the (ts) marker to timestamped alerts 3ms
+ ✓ tests/report.test.ts > runPipeline — shared pipeline + report (issue #42) > prints the START_UNKNOWN circuit note 2ms
+ ✓ tests/report.test.ts > runPipeline — shared pipeline + report (issue #42) > lists exact duplicates with their section header and flags DUPLICATES 1ms
+ ✓ tests/report.test.ts > runPipeline — shared pipeline + report (issue #42) > lists parse problems under their section header and reports INVALID 1ms
+ ✓ tests/report.test.ts > runPipeline — shared pipeline + report (issue #42) > warns about coarse day keys without a year and resolves them with one 1ms
+ ✓ tests/report.test.ts > runPipeline — gap report shape (issue #6) > renders Segment lines with balances alternating with GAP lines with net movement 4ms
+ ✓ tests/report.test.ts > runPipeline — gap report shape (issue #6) > labels a rising gap as net CR 1ms
+ ✓ tests/report.test.ts > runPipeline — gap report shape (issue #6) > keeps GAPS out of a clean run's report 1ms
+ ✓ tests/profile.test.ts > loadProfile - valid profiles > accepts a valid profile with all optional fields 4ms
+ ✓ tests/profile.test.ts > loadProfile - valid profiles > accepts a profile with only a pattern and defaults the rest 2ms
+ ✓ tests/profile.test.ts > loadProfile - valid profiles > allows custom direction words 1ms
+ ✓ tests/profile.test.ts > loadProfile - typed failures > rejects malformed JSON 1ms
+ ✓ tests/profile.test.ts > loadProfile - typed failures > rejects a non-object root (arrays, strings, numbers) 1ms
+ ✓ tests/profile.test.ts > loadProfile - typed failures > rejects a missing or non-string pattern 5ms
+ ✓ tests/profile.test.ts > loadProfile - typed failures > rejects a pattern that fails to compile as a RegExp 1ms
+ ✓ tests/profile.test.ts > loadProfile - typed failures > rejects unsupported regex flags 1ms
+ ✓ tests/profile.test.ts > loadProfile - typed failures > rejects a missing direction named group 2ms
+ ✓ tests/profile.test.ts > loadProfile - typed failures > rejects a missing amount named group 3ms
+ ✓ tests/profile.test.ts > loadProfile - typed failures > rejects a missing balance named group 1ms
+ ✓ tests/profile.test.ts > loadProfile - typed failures > rejects invalid directionWords (wrong target, non-object) 1ms
+ ✓ tests/scaffold.test.ts > scaffold > runs vitest with ESM imports 3ms
+ ✓ tests/scaffold.test.ts > scaffold > handles bigint money (plan rule 2) 15ms
+
+=== npm run demo (GAPS section)
+
+=== demo/gaps-alerts.txt — target: GAPS
+Shred report
+  Alerts read: 5   Duplicates removed: 0   Dropped: 0   Status: GAPS (ORDER_UNKNOWN)
+
+  Segments (2 segments):
+  Segment 1 (3 alerts): balance 10,000.00 -> 13,500.00
+  GAP: missing alerts, net DR 3,000.00 (13,500.00 -> 10,500.00)
+  Segment 2 (2 alerts): balance 10,500.00 -> 15,350.00
+  Note: segment order and gap pairing are a best guess — no timestamps/dates prove them (ORDER_UNKNOWN).
+  Rebuilt timeline:
+      1. a3  CR     5,000.00  10,000.00 -> 15,000.00
+      2. a2  DR     2,000.00  15,000.00 -> 13,000.00
+      3. a5  CR       500.00  13,000.00 -> 13,500.00
+      4. a1  CR     6,100.00  10,500.00 -> 16,600.00
+      5. a4  DR     1,250.00  16,600.00 -> 15,350.00
+
+=== demo/ambiguous-alerts.txt — target: AMBIGUOUS
+Shred report
