@@ -73,6 +73,22 @@ describe("runPipeline — shared pipeline + report (issue #42)", () => {
     expect(withYear.report).toContain("(day 2026-11-03)");
     expect(withYear.report).not.toContain("Warning: dates are day-of-year coarse");
   });
+
+  it("warns about coarse days even when the group has no trail (issue #49)", () => {
+    // Two disconnected chains: the group is no_trail (GAPS), but the data
+    // still HAS coarse dates and still got no year — the honesty warnings
+    // are about the data, not about whether a trail was found.
+    const text = "CR 100.00 500.00 date=12-30 acct=x\nCR 100.00 700.00 date=01-05 acct=x\n";
+    const { report, warnings } = runPipeline(text);
+    expect(report).toContain("Status: GAPS"); // the group indeed has no trail
+    expect(warnings).toContainEqual(
+      "Warning: dates are day-of-year coarse (no year given). Use --year YYYY to resolve them to real dates.",
+    );
+    // Two distinct coarse keys: the year-end crossing warning fires too.
+    expect(warnings).toContainEqual(
+      "Warning: the span could cross a year end; coarse day-of-year keys cannot rule that out.",
+    );
+  });
 });
 
 describe("runPipeline — gap report shape (issue #6)", () => {

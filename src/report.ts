@@ -131,18 +131,11 @@ function computeStatus(data: PipelineData): { status: ReportStatus; flags: strin
  */
 function coarseDayWarnings(data: PipelineData): string[] {
   const coarseDays = new Set<string>();
-  for (const g of data.perGroup) {
-    if (g.kind !== "trail" && g.kind !== "segments") continue;
-    // Both shapes hold real alerts: a trail's timeline, a segments group's
-    // segment arrays (gap edges carry no alerts and no day keys).
-    const alertLists: readonly NormalisedAlert[][] = g.kind === "trail"
-      ? [g.timeline]
-      : g.segments.map((s) => s.alerts);
-    for (const list of alertLists) {
-      for (const a of list) {
-        if (a.day !== undefined && /^\d{2}-\d{2}$/.test(a.day)) coarseDays.add(a.day);
-      }
-    }
+  // Issue #49: collect from the KEPT alerts, not the reconstructed timelines.
+  // A no-trail group still holds surviving alerts with coarse day keys — the
+  // honesty warning is about the data, not about whether a trail was found.
+  for (const a of data.dedupe.kept) {
+    if (a.day !== undefined && /^\d{2}-\d{2}$/.test(a.day)) coarseDays.add(a.day);
   }
   if (coarseDays.size === 0 || data.yearGiven) return [];
   const warnings = [
