@@ -441,23 +441,18 @@ function evidenceEnd(
   return best;
 }
 
-/** Day string to a comparable number: "MM-DD" -> MMDD, "YYYY-MM-DD" -> YYYYMMDD. */
+/**
+ * Day string to a comparable number for Step 4's ts/day evidence. BOTH forms
+ * parse.ts lets through map through the shared dayKey to MMDD (issue #62,
+ * the #16/#40 rule): "12-31" and "2024-12-31" are the same key, so mixed
+ * date forms rank chronologically by (month, day) and a year-full date never
+ * outranks a yearless one through its year (20241231 vs 1231 read a Dec
+ * circuit as "earlier" than a Jan one). Invalid shapes yield NaN (callers
+ * check for it).
+ */
 function dayKeyNum(day: string): number {
-  const parts = day.split("-");
-  if (parts.length === 3) {
-    const y = Number(parts[0]);
-    const m = Number(parts[1]);
-    const d = Number(parts[2]);
-    return Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d)
-      ? y * 10000 + m * 100 + d
-      : Number.NaN;
-  }
-  if (parts.length === 2) {
-    const m = Number(parts[0]);
-    const d = Number(parts[1]);
-    return Number.isFinite(m) && Number.isFinite(d) ? m * 100 + d : Number.NaN;
-  }
-  return Number.NaN;
+  const k = dayKey(day);
+  return k.mm * 100 + k.dd;
 }
 
 /**

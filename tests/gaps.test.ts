@@ -298,6 +298,47 @@ describe("gap filling - ts/day evidence proves segment order", () => {
     const r = expectSegments(reconstruct([d, a]));
     expect(r.flags).not.toContain("ORDER_UNKNOWN");
   });
+
+  it("flags ORDER_UNKNOWN when the chained segment order runs backwards by (month, day) (issue #62)", () => {
+    // Two balanced circuits, chained smallest-balance first. The circuit at
+    // 100 is dated late in the year, the one at 500 early — the balance
+    // chain forces the trail to run Dec -> Jan, backwards by the pipeline's
+    // day rule (issues #16/#40: rank by month/day alone). The year-aware
+    // dayKeyNum read 1230 < 20250101 and called the backwards order proven.
+    const a1 = edge("CR", 50n, 100n, { day: "12-30" }); // 100 -> 150
+    const a2 = edge("DR", 50n, 150n, { day: "12-31" }); // 150 -> 100
+    const b1 = edge("CR", 50n, 500n, { day: "2025-01-01" }); // 500 -> 550
+    const b2 = edge("DR", 50n, 550n, { day: "2025-01-02" }); // 550 -> 500
+    const r = expectSegments(reconstruct([a1, a2, b1, b2]));
+    expect(r.flags).toContain("START_UNKNOWN");
+    expect(r.flags).toContain("ORDER_UNKNOWN");
+  });
+
+  it("rebuilds two gap-separated segments in (month, day) order (issue #62)", () => {
+    // Free start/end under complete day evidence: the year-aware dayKeyNum
+    // ranked d (2024-12-31 -> 20241231) before a (2025-03-01 -> 20250301),
+    // so the walk started at 210 and ran d -> a — Dec before Mar, backwards
+    // by the #16/#40 month/day rule — yet printed PROVEN with flags: [].
+    const a = edge("CR", 50n, 100n, { day: "2025-03-01" }); // 100 -> 150
+    const d = edge("CR", 40n, 210n, { day: "2024-12-31" }); // 210 -> 250
+    const r = expectSegments(reconstruct([d, a]));
+    expect(r.gaps).toHaveLength(1);
+    expect(r.gaps[0]!.net).toBe(60n); // 150 -> 210
+    expect(r.segments[0]!.alerts.map((x) => x.id)).toEqual([a.id]);
+    expect(r.segments[1]!.alerts.map((x) => x.id)).toEqual([d.id]);
+    expect(r.flags).not.toContain("ORDER_UNKNOWN");
+  });
+
+  it("does NOT flag ORDER_UNKNOWN when mixed day forms agree by (month, day) (issue #62)", () => {
+    // Same #16/#40 rule, agreeing direction: the yearless "03-05" ranks
+    // before the year-full "2025-06-01" (Mar 5 < Jun 1) under both keys, so
+    // the rebuilt order IS proven. Regression guard for the mixed forms.
+    const a = edge("CR", 50n, 100n, { day: "03-05" }); // 100 -> 150
+    const d = edge("CR", 40n, 210n, { day: "2025-06-01" }); // 210 -> 250
+    const r = expectSegments(reconstruct([d, a]));
+    expect(r.gaps).toHaveLength(1);
+    expect(r.flags).not.toContain("ORDER_UNKNOWN");
+  });
 });
 
 describe("gap filling - never invents transactions", () => {
