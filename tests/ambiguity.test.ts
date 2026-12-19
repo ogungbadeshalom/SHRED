@@ -239,4 +239,59 @@ describe("countOrderings - ts/day evidence", () => {
     expect(r.evidence).toEqual({ kind: "none" });
     expect(r.proven).toBe(false);
   });
+
+  it("ranks yearless and year-full days by (month, day), not by year (issue #40, #16 rule)", () => {
+    // Same #16 rule circuitStartNode already follows: a yearless "01-05" and
+    // a year-full "2025-03-01" are ranked by month/day alone. Keys here:
+    // up1 = Jan 5, down = Mar 1, up2 = Dec 31. The ordering [up1, down, up2]
+    // IS (month, day)-chronological, so the reported order is proven. The
+    // old year-aware key ranked up2 (2024-12-31) BEFORE down (2025-03-01),
+    // found no agreeing ordering and said proven=false — a false "not proven".
+    const up1 = edge("CR", 500n, 100n, { day: "01-05" });
+    const down = edge("DR", 500n, 600n, { day: "2025-03-01" });
+    const up2 = edge("CR", 500n, 100n, { day: "2024-12-31" });
+    const r = expectCounted(countOrderings([up1, down, up2]));
+    expect(r.ambiguous).toBe(true);
+    expect(r.orderingCount).toBe(2);
+    expect(r.searchComplete).toBe(true);
+    expect(r.timeline.map((a) => a.id)).toEqual([up1.id, down.id, up2.id]);
+    expect(r.proven).toBe(true);
+    expect(r.evidence).toEqual({ kind: "day" });
+  });
+
+  it("describes the first divergence of the REPORTED timeline, not another ordering (issue #40)", () => {
+    // Input order makes the deterministic walk [up2, down, up1], but ts
+    // evidence picks [up1, down, up2] as the reported (displayed) timeline.
+    // The divergence note must point at the displayed timeline: position 0,
+    // up1 (displayed) vs up2 (alternative) — not up2 vs up1, which describes
+    // the discarded deterministic ordering.
+    const up2 = edge("CR", 500n, 100n, { ts: 3000 });
+    const down = edge("DR", 500n, 600n, { ts: 2000 });
+    const up1 = edge("CR", 500n, 100n, { ts: 1000 });
+    const r = expectCounted(countOrderings([up2, down, up1]));
+    expect(r.ambiguous).toBe(true);
+    expect(r.orderingCount).toBe(2);
+    expect(r.timeline.map((a) => a.id)).toEqual([up1.id, down.id, up2.id]);
+    expect(r.proven).toBe(true);
+    expect(r.firstDivergence).toBeDefined();
+    expect(r.firstDivergence?.position).toBe(0);
+    // alertA is the alert the REPORTED timeline takes at position 0.
+    expect(r.firstDivergence?.alertA.id).toBe(up1.id);
+    expect(r.firstDivergence?.alertB.id).toBe(up2.id);
+  });
+
+  it("never returns a counted result with an empty timeline: budget cut before the first ordering (issue #40)", () => {
+    // Two steps cannot reach even the first leaf of the 3-edge circuit, so
+    // no ordering was found at all. The result must say so (a distinct kind)
+    // instead of kind "counted" carrying an empty timeline.
+    const up1 = edge("CR", 500n, 100n);
+    const down = edge("DR", 500n, 600n);
+    const up2 = edge("CR", 500n, 100n);
+    const r = countOrderings([up1, down, up2], { stepBudget: 2 });
+    expect(r.kind).toBe("budget_cut");
+    if (r.kind === "budget_cut") {
+      expect(r.edges).toBe(3);
+      expect((r as { timeline?: unknown }).timeline).toBeUndefined();
+    }
+  });
 });

@@ -14,7 +14,7 @@
 // and never hangs. Zero runtime dependencies; pure and deterministic.
 
 import type { NormalisedAlert } from "./normalise.js";
-import { buildGraph, eulerianStart, type EdgeGraph } from "./reconstruct.js";
+import { buildGraph, dayKey, eulerianStart, type EdgeGraph } from "./reconstruct.js";
 
 /** Groups above this edge count skip counting entirely (issue #12). */
 export const MAX_AMBIGUITY_EDGES = 5_000;
@@ -65,7 +65,20 @@ export type AmbiguitySkipped = {
   edges: number;
 };
 
-export type AmbiguityResult = AmbiguityCounted | AmbiguitySkipped;
+/**
+ * The step budget cut the search before even ONE full ordering was found
+ * (issue #40): a "counted" result must always carry a complete timeline, and
+ * there is nothing to show here — the result names the cap that fired
+ * instead. Distinct from "skipped" (edge-count cap) so callers can tell the
+ * two bounds apart.
+ */
+export type AmbiguityBudgetCut = {
+  kind: "budget_cut";
+  /** Edge count of the group whose search was cut. */
+  edges: number;
+};
+
+export type AmbiguityResult = AmbiguityCounted | AmbiguitySkipped | AmbiguityBudgetCut;
 
 /** Tunable caps. Production callers use the defaults; tests may tighten them. */
 export type AmbiguityOptions = {
@@ -301,23 +314,17 @@ function pickEvidence(alerts: readonly NormalisedAlert[]): Evidence {
   return { kind: "none" };
 }
 
-/** Day string to a comparable number: "MM-DD" -> MMDD, "YYYY-MM-DD" -> YYYYMMDD. */
-function dayKey(day: string): number {
-  const parts = day.split("-");
-  if (parts.length === 3) {
-    const y = Number(parts[0]);
-    const m = Number(parts[1]);
-    const d = Number(parts[2]);
-    return Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d)
-      ? y * 10000 + m * 100 + d
-      : Number.NaN;
-  }
-  if (parts.length === 2) {
-    const m = Number(parts[0]);
-    const d = Number(parts[1]);
-    return Number.isFinite(m) && Number.isFinite(d) ? m * 100 + d : Number.NaN;
-  }
-  return Number.NaN;
+/**
+ * Day string to a comparable number. The year is NOT part of the key (issue
+ * #40, the #16 rule): both "MM-DD" and "YYYY-MM-DD" map to MMDD via
+ * reconstruct.ts's shared dayKey, so "09-30" and "2025-01-01" rank by month/
+ * day alone — a year-full date never outranks a yearless form through an
+ * accidental numeric comparison (20241231 > 1231). Within one group every
+ * day comes from parse.ts shape-validated input, so the key is finite.
+ */
+function daySortKey(day: string): number {
+  const k = dayKey(day);
+  return k.mm * 100 + k.dd;
 }
 
 /**
@@ -326,7 +333,10 @@ function dayKey(day: string): number {
  * (within-day order is unknowable), so non-decreasing is the strongest
  * claim made. Backtracking with evidence pruning; same step budget.
  *
- * Returns undefined when no ordering agrees or a cap stops the search.
+ * Returns the EDGE INDICES of the agreeing ordering (issue #40: the caller
+ * both displays it and walks it for firstDivergence, so it must keep its
+ * index form), or undefined when no ordering agrees or a cap stops the
+ * search.
  */
 function findAgreeing(
   alerts: readonly NormalisedAlert[],
@@ -334,7 +344,7 @@ function findAgreeing(
   start: bigint,
   evidence: Evidence,
   stepBudget: number,
-): NormalisedAlert[] | undefined {
+): number[] | undefined {
   const keys = new Int64Keys(alerts, evidence);
 
   const used = new Uint8Array(alerts.length);
@@ -379,7 +389,7 @@ function findAgreeing(
   }
 
   if (found === undefined) return undefined;
-  return found.map((i) => alerts[i] as NormalisedAlert);
+  return found;
 }
 
 /** Numeric sort key per alert for the active evidence kind (NaN = absent). */
@@ -390,7 +400,7 @@ class Int64Keys {
     for (let i = 0; i < alerts.length; i++) {
       const a = alerts[i] as NormalisedAlert;
       if (evidence.kind === "ts" && a.ts !== undefined) this.keys[i] = a.ts;
-      else if (evidence.kind === "day" && a.day !== undefined) this.keys[i] = dayKey(a.day);
+      else if (evidence.kind === "day" && a.day !== undefined) this.keys[i] = daySortKey(a.day);
       else this.keys[i] = Number.NaN;
     }
   }
@@ -439,33 +449,47 @@ function countOrderingsBounded(
 
   const search = searchOrderings(alerts, graph, startChoice.start, maxOrderings, stepBudget);
 
+  // A budget cut before the FIRST leaf found nothing to show (issue #40): a
+  // counted result must always carry one complete timeline, so this case is
+  // its own kind, never "counted" with timeline: [].
+  if (search.firstOrdering.length === 0) {
+    // Only reachable when the search was cut before any leaf: a graph that
+    // passes eulerianStart always has at least one Eulerian ordering.
+    return { kind: "budget_cut", edges: alerts.length };
+  }
+
   // ---- Choose the ordering to report --------------------------------------
   const evidence = pickEvidence(alerts);
-  let timeline: NormalisedAlert[];
+  // The edge indices of the ordering we report (and display) — kept in index
+  // form so the divergence walk below runs on exactly this sequence (issue
+  // #40: the note must describe the timeline that is shown, not a discarded
+  // deterministic one).
+  let reportedOrder: readonly number[];
   let proven: boolean;
 
   if (search.count === 1 && search.complete) {
     // Unique AND fully explored: the balances alone prove this order.
     // (count===1 with complete=false means the caps cut the search before
     // a second ordering could be found — uniqueness is NOT proven.)
-    timeline = search.firstOrdering.map((i) => alerts[i] as NormalisedAlert);
+    reportedOrder = search.firstOrdering;
     proven = true;
   } else if (evidence.kind === "none") {
     // Deterministic choice — say plainly that it is not proven.
-    timeline = search.firstOrdering.map((i) => alerts[i] as NormalisedAlert);
+    reportedOrder = search.firstOrdering;
     proven = false;
   } else {
     const agreed = findAgreeing(alerts, graph, startChoice.start, evidence, stepBudget);
     if (agreed) {
-      timeline = agreed;
+      reportedOrder = agreed;
       proven = true; // the reported order agrees with the available evidence
     } else {
       // No ordering agrees with the evidence (or the search was capped):
       // report the deterministic choice, not proven.
-      timeline = search.firstOrdering.map((i) => alerts[i] as NormalisedAlert);
+      reportedOrder = search.firstOrdering;
       proven = false;
     }
   }
+  const timeline = reportedOrder.map((i) => alerts[i] as NormalisedAlert);
 
   const ambiguous = search.count > 1;
   const result: AmbiguityCounted = {
@@ -478,7 +502,10 @@ function countOrderingsBounded(
     proven,
   };
   if (ambiguous) {
-    const div = firstDivergence(alerts, graph, search.firstOrdering, startChoice.start);
+    // Walk the REPORTED ordering (issue #40): the viability walk in
+    // firstDivergence works on any valid ordering, and position/alertA must
+    // line up with the timeline the CLI actually displays.
+    const div = firstDivergence(alerts, graph, reportedOrder, startChoice.start);
     if (div) {
       result.firstDivergence = {
         position: div.position,
