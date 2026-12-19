@@ -222,9 +222,11 @@ describe("cli - ambiguity reporting (issue #12)", () => {
     expect(status).toBe(0);
     expect(stdout).toMatch(/Status: GAPS/); // headline priority
     expect(stdout).toContain("AMBIGUOUS"); // second flag still shown
-    // Both groups' diagnoses appear in the report.
+    // Both groups' diagnoses appear in the report: the gappy acct group now
+    // reports segments + a GAP line (issue #6 gap filling), not "Group N".
     expect(stdout).toContain("Timeline 1");
-    expect(stdout).toContain("Group 2");
+    expect(stdout).toContain("Segments 2");
+    expect(stdout).toContain("GAP: missing alerts, net CR 10.00 (100.50 -> 110.50)");
   });
 
   it("does not flag AMBIGUOUS for the unique demo file", () => {
