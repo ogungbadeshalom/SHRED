@@ -240,6 +240,25 @@ describe("countOrderings - ts/day evidence", () => {
     expect(r.proven).toBe(false);
   });
 
+  it("reports the deterministic choice as NOT proven when DAY evidence conflicts (issue #57)", () => {
+    // The day twin of the ts-conflict case above: down carries the earliest
+    // day, so NO balance-valid ordering is non-decreasing by the (month,
+    // day) key — findAgreeing must return undefined and the result must fall
+    // back to the deterministic choice, plainly not proven. Days mix the
+    // yearless and year-full forms; their shared (month, day) keys are what
+    // count, per the #16 rule.
+    const up1 = edge("CR", 500n, 100n, { day: "11-02" });
+    const down = edge("DR", 500n, 600n, { day: "2025-11-01" }); // earliest (month, day): no ordering agrees
+    const up2 = edge("CR", 500n, 100n, { day: "11-03" });
+    const r = expectCounted(countOrderings([up1, down, up2]));
+    expect(r.ambiguous).toBe(true);
+    expect(r.evidence).toEqual({ kind: "day" });
+    expect(r.proven).toBe(false);
+    // Falls back to the deterministic choice: out-edge input order.
+    const order = r.timeline.map((a) => a.id);
+    expect([[up1.id, down.id, up2.id], [up2.id, down.id, up1.id]]).toContainEqual(order);
+  });
+
   it("ranks yearless and year-full days by (month, day), not by year (issue #40, #16 rule)", () => {
     // Same #16 rule circuitStartNode already follows: a yearless "01-05" and
     // a year-full "2025-03-01" are ranked by month/day alone. Keys here:
