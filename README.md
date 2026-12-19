@@ -2,6 +2,12 @@
 
 Shred rebuilds a bank account's history from a jumbled pile of bank debit/credit alerts — in provable order, or honestly flagged when the data cannot prove it.
 
+## Demo
+
+![Shred demo](assets/demo.mp4)
+
+*Direct link:* [demo on AwesomeScreenshot](https://www.awesomescreenshot.com/video/59325423?key=8eb2d9cf3b78e0431251b647a1526a35)
+
 ## See it work
 
 ```sh
