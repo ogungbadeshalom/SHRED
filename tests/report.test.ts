@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { runPipeline, buildJsonReport } from "../src/report.js";
 import type { AmbiguityCounted } from "../src/ambiguity.js";
+import type { Profile } from "../src/profile.js";
 
 // Issue #13's named cases live here (the pipeline/report level): the Step 5
 // timestamp cross-check ("timestamps conflict with the balance chain") and
@@ -445,5 +446,113 @@ describe("runPipeline — report honesty for ambiguity results (issue #56)", () 
     // prints nothing between the timeline and the end of the report).
     expect(report).toContain("search");
     expect(report).toContain("not proven");
+  });
+});
+
+describe("runPipeline — multi-group labelling (issue #50 gap 2)", () => {
+  it("a two-group run where group 1 is ambiguous says 'Timeline 1, position N'", () => {
+    // Group 1 (acct=a): the two-valid-orderings circuit. Group 2 (acct=b): a
+    // clean chain, so the divergence line must carry the multi-group
+    // "Timeline 1, position" prefix, not the bare single-group form.
+    const text = [
+      "CR 500.00 600.00 ref=UP1 acct=a",
+      "DR 500.00 100.00 ref=DOWN acct=a",
+      "CR 500.00 600.00 ref=UP2 acct=a",
+      "CR 100.00 200.00 acct=b",
+      "DR 40.00 160.00 acct=b",
+    ].join("\n");
+    const { report, status } = runPipeline(text);
+    expect(status).toBe("AMBIGUOUS");
+    expect(report).toMatch(/Timeline 1, position \d+ — a1 vs a3/);
+    // Group 2 still gets its own labelled timeline.
+    expect(report).toContain("Timeline 2");
+  });
+
+  it("two trail groups get 'Timeline 1'/'Timeline 2'; one group keeps 'Rebuilt timeline'", () => {
+    const two = runPipeline(
+      "CR 100.00 200.00 acct=1111\nDR 40.00 160.00 acct=1111\nCR 10.00 60.00 acct=2222\nDR 5.00 55.00 acct=2222\n",
+    );
+    expect(two.report).toContain("Timeline 1");
+    expect(two.report).toContain("Timeline 2");
+    expect(two.report).not.toContain("Rebuilt timeline");
+
+    const one = runPipeline("CR 100.00 200.00\nDR 40.00 160.00\n");
+    expect(one.report).toContain("Rebuilt timeline");
+    expect(one.report).not.toContain("Timeline 1");
+  });
+});
+
+describe("runPipeline — unit-level option and edge-input pins (issue #50 gap 3)", () => {
+  // A minimal valid profile object: one regex, three required groups.
+  const tinyProfile: Profile = {
+    name: "Tiny",
+    pattern: "^(?<direction>IN|OUT) (?<amount>[0-9.]+) -> (?<balance>[0-9.]+)$",
+    flags: "",
+    directionWords: { IN: "CR", OUT: "DR" },
+  };
+
+  it("runPipeline accepts a profile object and reports the parsed alerts", () => {
+    const { report, status, data } = runPipeline(
+      "IN 100.00 -> 200.00\nOUT 40.00 -> 160.00\n",
+      { profile: tinyProfile },
+    );
+    expect(status).toBe("COMPLETE");
+    expect(data.alertsRead).toBe(2);
+    expect(report).toContain("Status: COMPLETE");
+    expect(report).toContain("1. a1  CR       100.00  100.00 -> 200.00");
+    expect(report).toContain("2. a2  DR        40.00  200.00 -> 160.00");
+  });
+
+  it("a line that does not match the profile becomes a parse problem, not a crash", () => {
+    const { report, status, data } = runPipeline(
+      "IN 100.00 -> 200.00\ncompletely unrelated line\n",
+      { profile: tinyProfile },
+    );
+    expect(status).toBe("INVALID");
+    expect(data.parseProblems).toHaveLength(1);
+    expect(data.parseProblems[0]!.code).toBe("PROFILE_NO_MATCH");
+    expect(report).toContain("line 2");
+    expect(report).toContain("does not match profile");
+  });
+
+  it("allowOverdraft: true keeps a NEGATIVE_BALANCE alert; the default drops it and reports INVALID", () => {
+    const text = "CR 100.00 50.00\n"; // before would be -50.00
+    const strict = runPipeline(text);
+    expect(strict.status).toBe("INVALID");
+    expect(strict.data.normaliseProblems[0]!.code).toBe("NEGATIVE_BALANCE");
+    // alertsRead counts lines read; the alert was dropped, so no timeline.
+    expect(strict.data.alertsRead).toBe(1);
+    expect(strict.report).toContain("Balance problems (these alerts were skipped):");
+    expect(strict.report).not.toContain("Rebuilt timeline");
+
+    const lenient = runPipeline(text, { allowOverdraft: true });
+    expect(lenient.status).toBe("COMPLETE"); // a single edge always chains
+    expect(lenient.data.normaliseProblems).toHaveLength(0);
+    expect(lenient.report).toContain("1. a1  CR       100.00  -50.00 -> 50.00");
+  });
+
+  it("empty input: a well-formed report, COMPLETE, no timeline block", () => {
+    const { report, status, warnings, data } = runPipeline("");
+    expect(status).toBe("COMPLETE");
+    expect(data.alertsRead).toBe(0);
+    expect(warnings).toEqual([]);
+    // Probed: with zero surviving alerts there is no "Rebuilt timeline:"
+    // block at all — the headline is the whole report.
+    expect(report).toBe(
+      [
+        "Shred report",
+        "  Alerts read: 0   Duplicates removed: 0   Dropped: 0   Status: COMPLETE",
+      ].join("\n"),
+    );
+  });
+
+  it("all-alerts-dropped input: INVALID with the status line present, no crash", () => {
+    const { report, status, data } = runPipeline("garbage one\n%%% CR CR\n");
+    expect(status).toBe("INVALID");
+    expect(data.alertsRead).toBe(0);
+    expect(data.parseProblems).toHaveLength(2);
+    // The headline still composes with zero surviving alerts.
+    expect(report).toContain("Status: INVALID");
+    expect(report).toContain("Dropped: 2");
   });
 });
