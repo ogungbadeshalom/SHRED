@@ -298,4 +298,30 @@ describe("cli - ambiguity reporting (issue #12)", () => {
     expect(stdout).toMatch(/skipped|too many alerts?/i);
     expect(ms).toBeLessThan(30_000); // a few seconds, not minutes
   }, 60_000);
+
+  it("does not truncate piped output at 64 KiB — the closing notes survive a real pipe", () => {
+    // Regression: main() used to call process.exit(), which does not wait
+    // for stdout to drain. A Linux pipe buffer is 64 KiB, so in CI and
+    // `shred f | less` the report was cut off mid-timeline and the closing
+    // notes (e.g. "ambiguity check skipped") never printed. The fix sets
+    // process.exitCode instead and lets stdout flush before exit. run()
+    // spawns the CLI as a real subprocess with pipe stdio, so this asserts
+    // the full report (>64 KiB) arrives through a real pipe.
+    const lines: string[] = [];
+    for (let i = 0; i <= 6_000; i++) {
+      lines.push(`CR 1.00 ${(i + 2).toFixed(2)}`);
+    }
+    const { status, stdout, stderr } = run(["-"], lines.join("\n") + "\n");
+    expect(status).toBe(0);
+    expect(stderr).toBe("");
+    expect(stdout).toContain("COMPLETE"); // trail exists
+    // Far past one pipe buffer: a truncated run would lose this much.
+    expect(stdout.length).toBeGreaterThan(65_536);
+    // The note printed AFTER the ~6,000-line timeline is the tail of the
+    // report — exactly what process.exit() used to drop.
+    expect(stdout).toContain("Note: ambiguity check skipped");
+    expect(stdout.trimEnd()).toMatch(
+      /Note: ambiguity check skipped — too many alerts \(6,001 > 5,000\); order not counted\.$/,
+    );
+  }, 120_000);
 });

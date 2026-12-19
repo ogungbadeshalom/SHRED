@@ -211,7 +211,10 @@ function main(): void {
   const r = runCliMain(process.argv.slice(2));
   if (r.stdout !== "") console.log(r.stdout);
   if (r.stderr !== "") process.stderr.write(r.stderr);
-  process.exit(r.exitCode);
+  // Set the exit code instead of calling process.exit(): process.exit() does
+  // not wait for stdout to drain, so piped output (Linux/CI, `shred f | less`)
+  // is truncated at exactly 64 KiB, mid-line, losing the closing notes.
+  process.exitCode = r.exitCode;
 }
 
 /** True when this module is the process's entry (not an imported library). */

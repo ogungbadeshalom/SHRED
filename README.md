@@ -119,6 +119,7 @@ Every claim above has a test; `npm test` runs the whole suite (one spec file per
 - Fees or auto-save moves that skip alerts appear as gaps.
 - Without timestamps or refs, ambiguous histories are reported, not resolved, and segment order after a gap is a flagged guess.
 - A run mixing `acct`-tagged and untagged alerts cannot prove which account the untagged alerts belong to — they stay in their own group and the result is flagged `UNTAGGED_ACCOUNTS`, not attributed.
+- `--allow-overdraft` only covers a derived negative starting balance. A printed negative balance (e.g. -100.00) is always rejected.
 - Only the plain format and one sample profile work out of the box.
 
 ## How AI tools were used
