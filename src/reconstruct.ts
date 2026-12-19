@@ -349,31 +349,64 @@ function sortedBalances(m: ReadonlyMap<bigint, number>): bigint[] {
 }
 
 /**
+ * Per-node earliest outgoing and latest incoming key for one evidence kind,
+ * computed in ONE pass over the alerts (issue #63: the old per-node rescan
+ * made ts/day-keyed gap filling O(V x E) — 12k alerts took 30-40s). Only
+ * populated when EVERY alert carries the key (an incomplete key falls back to
+ * balance order, same rule as before); `every` is false then and the maps
+ * stay empty.
+ */
+type EvidenceKeys = {
+  every: boolean;
+  /** balanceBefore -> smallest key among alerts leaving that balance. */
+  minOut: Map<bigint, number>;
+  /** balanceAfter -> largest key among alerts arriving at that balance. */
+  maxIn: Map<bigint, number>;
+};
+
+/** Build the per-node key tables in a single O(E) pass (kind first). */
+function evidenceKeys(
+  alerts: readonly NormalisedAlert[],
+  kind: "ts" | "day",
+): EvidenceKeys {
+  const every = alerts.every((a) => (kind === "ts" ? a.ts !== undefined : a.day !== undefined));
+  const minOut = new Map<bigint, number>();
+  const maxIn = new Map<bigint, number>();
+  if (!every) return { every, minOut, maxIn };
+  for (const a of alerts) {
+    const ka = kind === "ts" ? (a.ts as number) : dayKeyNum(a.day as string);
+    if (Number.isNaN(ka)) return { every: false, minOut: new Map(), maxIn: new Map() };
+    const out = minOut.get(a.balanceBefore);
+    if (out === undefined || ka < out) minOut.set(a.balanceBefore, ka);
+    const inK = maxIn.get(a.balanceAfter);
+    if (inK === undefined || ka > inK) maxIn.set(a.balanceAfter, ka);
+  }
+  return { every, minOut, maxIn };
+}
+
+/**
  * Free start choice under complete ts/day evidence: the surplus node whose
  * outgoing alerts start earliest — the true first alert fired from there, so
  * its balance is the best provable history start (plan section 7, step 4:
  * use ts/day to choose pairing and order). Returns undefined when the
  * evidence is incomplete (not every alert carries the key), so callers fall
  * back to balance order. Ties break by smaller balance: deterministic.
+ *
+ * Keys come precomputed from evidenceKeys (one O(E) pass shared by both
+ * lookups), so this is O(V) over the candidate nodes.
  */
 function evidenceStart(
-  alerts: readonly NormalisedAlert[],
   surplusNodes: readonly bigint[],
+  keys: EvidenceKeys,
   kind: "ts" | "day",
 ): bigint | undefined {
-  const keyed = alerts.every((a) => (kind === "ts" ? a.ts !== undefined : a.day !== undefined));
-  if (!keyed) return undefined;
+  if (!keys.every) return undefined;
   let best: bigint | undefined;
   let bestKey: number | undefined;
   for (const v of surplusNodes) {
     // A surplus node always has an outgoing alert (d = out - in > 0); the
-    // loop is defensive anyway.
-    let k: number | undefined;
-    for (const a of alerts) {
-      if (a.balanceBefore !== v) continue;
-      const ka = kind === "ts" ? (a.ts as number) : dayKeyNum(a.day as string);
-      if (k === undefined || ka < k) k = ka;
-    }
+    // lookup is defensive anyway.
+    const k = keys.minOut.get(v);
     if (k === undefined) continue;
     if (bestKey === undefined || k < bestKey || (k === bestKey && v < (best as bigint))) {
       best = v;
@@ -387,24 +420,18 @@ function evidenceStart(
  * Free end choice under complete ts/day evidence: the deficit node whose
  * incoming alerts arrive latest — the true last alert landed there. Deficit
  * nodes always have an incoming alert (d < 0 means in > out). Ties break by
- * larger balance: deterministic.
+ * larger balance: deterministic. O(V) over the candidates (see evidenceStart).
  */
 function evidenceEnd(
-  alerts: readonly NormalisedAlert[],
   deficitNodes: readonly bigint[],
+  keys: EvidenceKeys,
   kind: "ts" | "day",
 ): bigint | undefined {
-  const keyed = alerts.every((a) => (kind === "ts" ? a.ts !== undefined : a.day !== undefined));
-  if (!keyed) return undefined;
+  if (!keys.every) return undefined;
   let best: bigint | undefined;
   let bestKey: number | undefined;
   for (const v of deficitNodes) {
-    let k: number | undefined;
-    for (const a of alerts) {
-      if (a.balanceAfter !== v) continue;
-      const ka = kind === "ts" ? (a.ts as number) : dayKeyNum(a.day as string);
-      if (k === undefined || ka > k) k = ka;
-    }
+    const k = keys.maxIn.get(v);
     if (k === undefined) continue;
     if (bestKey === undefined || k > bestKey || (k === bestKey && v > (best as bigint))) {
       best = v;
@@ -553,14 +580,18 @@ function fillGaps(alerts: readonly NormalisedAlert[], graph: EdgeGraph): Segment
   const surplusNodes = sortedBalances(surpluses);
   const deficitNodes = sortedBalances(deficits);
   if (surplusNodes.length > 0 && deficitNodes.length > 0) {
-    const sTs = evidenceStart(alerts, surplusNodes, "ts");
-    const dTs = evidenceEnd(alerts, deficitNodes, "ts");
+    // One O(E) pass per kind builds both lookups (issue #63: per-node alert
+    // rescans made this O(V x E) on ts/day-keyed gappy groups).
+    const tsKeys = evidenceKeys(alerts, "ts");
+    const dayKeys = evidenceKeys(alerts, "day");
+    const sTs = evidenceStart(surplusNodes, tsKeys, "ts");
+    const dTs = evidenceEnd(deficitNodes, tsKeys, "ts");
     if (sTs !== undefined && dTs !== undefined) {
       start = sTs;
       end = dTs;
     } else {
-      const sDay = evidenceStart(alerts, surplusNodes, "day");
-      const dDay = evidenceEnd(alerts, deficitNodes, "day");
+      const sDay = evidenceStart(surplusNodes, dayKeys, "day");
+      const dDay = evidenceEnd(deficitNodes, dayKeys, "day");
       if (sDay !== undefined && dDay !== undefined) {
         start = sDay;
         end = dDay;
