@@ -15,8 +15,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { runPipeline } from "./report.js";
+import { loadProfile } from "./profile.js";
 
 const DEMO_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "demo");
+const PROFILE_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "profiles");
 
 type DemoCase = {
   file: string;
@@ -24,6 +26,8 @@ type DemoCase = {
   target: string;
   /** Note printed when the target needs an unmerged issue. */
   pendingNote?: string;
+  /** Issue #47: parse this file through a JSON regex profile, not plain. */
+  profileFile?: string;
 };
 
 const DEMOS: DemoCase[] = [
@@ -33,6 +37,14 @@ const DEMOS: DemoCase[] = [
   // Issue #12 (Step 3) merged: the ambiguity counter really runs below.
   { file: "ambiguous-alerts.txt", target: "AMBIGUOUS" },
   { file: "invalid-alerts.txt", target: "INVALID" },
+  // Issue #47: the README documents the profile format as a headline
+  // feature — the demo must show it. The report is still the real
+  // runPipeline output, only parsed through the ExampleBank profile.
+  {
+    file: "sample-alerts-profile.txt",
+    target: "COMPLETE (profile format)",
+    profileFile: join(PROFILE_DIR, "examplebank.json"),
+  },
 ];
 
 function main(): void {
@@ -40,7 +52,19 @@ function main(): void {
     console.log(`=== demo/${demo.file} — target: ${demo.target}`);
     if (demo.pendingNote) console.log(`    note: ${demo.pendingNote}`);
     try {
-      const { report } = runPipeline(readFileSync(join(DEMO_DIR, demo.file), "utf8"));
+      let profile;
+      if (demo.profileFile !== undefined) {
+        const loaded = loadProfile(readFileSync(demo.profileFile, "utf8"));
+        if (!loaded.ok) {
+          console.log(`    bad demo profile: ${loaded.message}`);
+          continue;
+        }
+        profile = loaded.profile;
+      }
+      const text = readFileSync(join(DEMO_DIR, demo.file), "utf8");
+      const { report } = profile === undefined
+        ? runPipeline(text)
+        : runPipeline(text, { profile });
       console.log(report);
     } catch (e) {
       // A missing demo file is a repo bug, not bad user input: say which and
