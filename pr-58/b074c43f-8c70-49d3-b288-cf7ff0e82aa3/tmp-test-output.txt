@@ -1,0 +1,10 @@
+﻿
+ RUN  v4.1.12 C:/Users/NEW USER/.codeden/wt/shred/b074c43f
+
+
+ Test Files  1 passed (1)
+      Tests  19 passed (19)
+   Start at  12:11:36
+   Duration  20.40s (transform 113ms, setup 0ms, import 154ms, tests 18.78s, environment 0ms)
+
+
