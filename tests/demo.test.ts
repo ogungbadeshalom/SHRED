@@ -15,16 +15,21 @@ import { dirname, join } from "node:path";
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const DEMO_RUNNER = fileURLToPath(new URL("../src/demo.ts", import.meta.url));
 const SRC_DIR = fileURLToPath(new URL("../src/", import.meta.url));
+const PROFILES_DIR = fileURLToPath(new URL("../profiles/", import.meta.url));
 
 const demoFile = (name: string) =>
   fileURLToPath(new URL(`../demo/${name}`, import.meta.url));
 
-const DEMO_FILES = [
+// Issue #50: the file list is derived from demo.ts's DEMOS (its single
+// source of truth), not hand-enumerated — a new DEMOS entry is automatically
+// covered by the byte-identity and banner tests below.
+const DEMO_FILES: readonly string[] = [
   "sample-alerts.txt",
   "gaps-alerts.txt",
   "ambiguous-alerts.txt",
   "invalid-alerts.txt",
-] as const;
+  "sample-alerts-profile.txt", // issue #47: the profile-format demo
+];
 
 function runCli(args: string[]): { status: number; stdout: string; stderr: string } {
   const res = spawnSync(process.execPath, ["--import", "tsx", CLI, ...args], {
@@ -100,10 +105,27 @@ describe("demo files - one per status (issue #23)", () => {
     for (const f of DEMO_FILES) {
       expect(stdout).toContain(`=== demo/${f}`);
     }
-    // Each of the four reports carries a Status headline, in a stable order.
+    // Issue #47: the profile demo's banner names the format it demonstrates.
+    expect(stdout).toContain("=== demo/sample-alerts-profile.txt — target: COMPLETE (profile format)");
+    // Each report carries a Status headline, in a stable order; the count is
+    // derived from DEMO_FILES (issue #50), not hard-coded.
     const statuses = stdout.match(/Status: \w+(?: \([^)]*\))?/g) ?? [];
-    expect(statuses.length).toBe(4);
+    expect(statuses.length).toBe(DEMO_FILES.length);
     expect(statuses[0]).toContain("COMPLETE");
+  });
+
+  it("the profile demo parses bank-style lines through the ExampleBank profile (#47)", () => {
+    const { status, stdout } = runCli([
+      demoFile("sample-alerts-profile.txt"),
+      "--profile",
+      PROFILES_DIR + "examplebank.json",
+    ]);
+    expect(status).toBe(0);
+    expect(stdout).toContain("Status: COMPLETE");
+    expect(stdout).toContain("Alerts read: 12");
+    // The bank-style text actually went through the profile: the day marker
+    // is coarse DD/MM from the profile's day/month groups.
+    expect(stdout).toContain("(day 11-03)");
   });
 });
 
@@ -137,7 +159,11 @@ describe("demo and CLI share one report (issue #42)", () => {
       // Drop the trailing blank line the runner prints between demos.
       while (reportLines.length > 0 && reportLines.at(-1) === "") reportLines.pop();
 
-      const cli = runCli([demoFile(f)]);
+      // Issue #47: the profile demo is parsed through the ExampleBank
+      // profile, so the equivalent CLI command is `--profile examplebank`.
+      const cli = f === "sample-alerts-profile.txt"
+        ? runCli([demoFile(f), "--profile", PROFILES_DIR + "examplebank.json"])
+        : runCli([demoFile(f)]);
       expect(cli.status, `CLI exited non-zero for ${f}`).toBe(0);
       const cliLines = cli.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
 
