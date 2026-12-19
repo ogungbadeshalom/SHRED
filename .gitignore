@@ -12,6 +12,9 @@ dist/
 # CodeDen
 .codeden/
 
+# Scratch probes (reproduction scripts, throwaway timing runs)
+repro-tmp/
+
 # OS junk
 Thumbs.db
 Desktop.ini
