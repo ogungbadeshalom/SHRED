@@ -1,18 +1,25 @@
 // report.ts — the ONE pipeline + text report, shared by the CLI and the
-// demo runner (plan section 8; issue #42).
+// demo runner (plan section 8; issues #42 and #6).
 //
 // cli.ts and demo.ts used to re-implement this pipeline against the same
-// plan section and had already drifted (different "Rebuilt timeline" bytes,
-// missing (ts) markers, no START_UNKNOWN note, no problem/duplicate
-// sections in the demo). Everything from parse to the finished report
-// string now lives here exactly once; callers hand in input text and
-// options, and print the returned report verbatim.
+// plan section and had already drifted. Everything from parse to the
+// finished report string now lives here exactly once; callers hand in input
+// text and options, and print the returned report verbatim.
+//
+// Gap filling (issue #6): a no-trail group is no longer a dead end —
+// reconstruct() returns segments separated by gaps, and composeReport
+// renders them as Segment lines with balances alternating with GAP lines
+// carrying the net movement (never invented transactions). A segments group
+// makes the headline GAPS.
 //
 // Status headline priority (plan section 8): INVALID > GAPS > AMBIGUOUS >
 // COMPLETE. Dropped alerts mean the history cannot be complete — a report
 // that said "Dropped: 2   Status: COMPLETE" would contradict itself
-// (issue #16). NO_TRAIL/gap segments remain #6's work; a no-trail group
-// still outranks COMPLETE but not INVALID.
+// (issue #16).
+//
+// --json (issue #7): the same data machine-readable. Money is always a
+// { kobo, naira } pair of JSON strings — bigint cannot survive
+// JSON.stringify (plan rule 3).
 
 import { parseText, resolveDayYears, type ParseProblem } from "./parse.js";
 import { normalise, type NormaliseProblem, type NormalisedAlert } from "./normalise.js";
@@ -54,20 +61,26 @@ export type PipelineData = {
  * Status headline by plan section 8 priority: INVALID > GAPS > AMBIGUOUS >
  * COMPLETE. Dropped alerts mean the history cannot be complete — a report
  * that said "Dropped: 2   Status: COMPLETE" would contradict itself
- * (issue #16). A no-trail group means alerts are missing (GAPS). Duplicate
- * flags ride along without changing the status (duplicates were removed, so
- * the surviving history is still complete).
+ * (issue #16). A segments or no-trail group means alerts are missing
+ * (GAPS). Duplicate flags ride along without changing the headline
+ * (duplicates were removed, so the surviving history is still complete).
  */
 function computeStatus(data: PipelineData): { status: ReportStatus; flags: string[] } {
   const dropped = data.normaliseProblems.length + data.parseProblems.length;
   const flags: string[] = [];
   if (data.dedupe.removed.length > 0) flags.push("DUPLICATES");
   if (data.dedupe.possible.length > 0) flags.push("POSSIBLE_DUPLICATE");
+  // Every reconstruction flag from every group is shown (a run can carry
+  // several at once); ORDER_UNKNOWN etc. ride under any headline.
+  for (const g of data.perGroup) {
+    if (g.kind === "no_trail") continue;
+    for (const f of g.flags) flags.push(f);
+  }
   const anyAmbiguous = data.ambiguity.some((a) => a.kind === "counted" && a.ambiguous);
   const status: ReportStatus = dropped > 0
     ? "INVALID"
-    : data.perGroup.some((g) => g.kind === "no_trail")
-      ? "GAPS" // a no-trail group means alerts are missing (issue #12 wires GAPS)
+    : data.perGroup.some((g) => g.kind === "segments" || g.kind === "no_trail")
+      ? "GAPS" // a gappy group means alerts are missing (issue #6)
       : anyAmbiguous
         ? "AMBIGUOUS"
         : "COMPLETE";
@@ -85,9 +98,16 @@ function computeStatus(data: PipelineData): { status: ReportStatus; flags: strin
 function coarseDayWarnings(data: PipelineData): string[] {
   const coarseDays = new Set<string>();
   for (const g of data.perGroup) {
-    if (g.kind !== "trail") continue;
-    for (const a of g.timeline) {
-      if (a.day !== undefined && /^\d{2}-\d{2}$/.test(a.day)) coarseDays.add(a.day);
+    if (g.kind !== "trail" && g.kind !== "segments") continue;
+    // Both shapes hold real alerts: a trail's timeline, a segments group's
+    // segment arrays (gap edges carry no alerts and no day keys).
+    const alertLists: readonly NormalisedAlert[][] = g.kind === "trail"
+      ? [g.timeline]
+      : g.segments.map((s) => s.alerts);
+    for (const list of alertLists) {
+      for (const a of list) {
+        if (a.day !== undefined && /^\d{2}-\d{2}$/.test(a.day)) coarseDays.add(a.day);
+      }
     }
   }
   if (coarseDays.size === 0 || data.yearGiven) return [];
@@ -191,7 +211,14 @@ export function runPipeline(text: string, opts: PipelineOptions = {}): PipelineR
   };
 }
 
-/** Compose the text report (plan section 8) for the current pipeline result. */
+/**
+ * Compose the text report (plan section 8) for a pipeline run. For a
+ * segments group the shape is:
+ *   Segment 1 (14 alerts): balance 120,000.00 -> 61,240.50
+ *   GAP: missing alerts, net DR 18,300.00 (61,240.50 -> 42,940.50)
+ *   Segment 2 (15 alerts): balance 42,940.50 -> 90,010.00
+ * followed by the rebuilt timeline of every real alert.
+ */
 function composeReport(data: PipelineData, warnings: readonly string[]): string {
   const lines: string[] = [];
   const dropped = data.normaliseProblems.length + data.parseProblems.length;
@@ -240,64 +267,131 @@ function composeReport(data: PipelineData, warnings: readonly string[]): string 
 
   data.perGroup.forEach((g, i) => {
     lines.push("");
+    const multi = data.perGroup.length > 1;
+
     if (g.kind === "no_trail") {
-      const label = data.perGroup.length > 1 ? `Group ${i + 1}: ` : "";
+      // Unreachable through runPipeline (reconstruct only returns trail or
+      // segments), kept for type exhaustiveness.
+      const label = multi ? `Group ${i + 1}: ` : "";
       lines.push(`  ${label}${g.reason}.`);
-      lines.push("  Status detail: GAPS — alerts are missing between these balances.");
       return;
     }
-    const label = data.perGroup.length > 1 ? `Timeline ${i + 1}` : "Rebuilt timeline";
-    lines.push(`  ${label}:`);
-    g.timeline.forEach((a, pos) => {
-      const when =
-        a.ts !== undefined ? "  (ts)" : a.day !== undefined ? `  (day ${a.day})` : "";
-      lines.push(
-        `    ${String(pos + 1).padStart(3)}. ${a.id}  ${a.direction} ${formatNaira(a.amount).padStart(12)}  ${formatNaira(a.balanceBefore)} -> ${formatNaira(a.balanceAfter)}${when}`,
-      );
-    });
-    if (g.flags.includes("START_UNKNOWN")) {
-      lines.push("  Note: circuit — the starting balance is unknowable from the data (START_UNKNOWN).");
+
+    const label = multi ? `Timeline ${i + 1}` : "Rebuilt timeline";
+
+    if (g.kind === "segments") {
+      // Segments with balances + GAP lines with net movement (issue #6).
+      // Segments and gaps ALTERNATE: segment, gap, segment, ... segment.
+      // Empty segments (the walk hopped straight between two gap edges) are
+      // skipped in the segment listing but their gaps still show.
+      const head = multi ? `Segments ${i + 1}` : "Segments";
+      const realCount = g.segments.filter((s) => s.alerts.length > 0).length;
+      lines.push(`  ${head} (${realCount} segment${realCount === 1 ? "" : "s"}):`);
+      g.segments.forEach((seg, si) => {
+        if (si > 0) {
+          const gap = g.gaps[si - 1] as { from: bigint; to: bigint; net: bigint };
+          lines.push(
+            `  GAP: missing alerts, net ${netLabel(gap.net)} (${formatNaira(gap.from)} -> ${formatNaira(gap.to)})`,
+          );
+        }
+        if (seg.alerts.length > 0) {
+          const first = seg.alerts[0] as NormalisedAlert;
+          const last = seg.alerts[seg.alerts.length - 1] as NormalisedAlert;
+          lines.push(
+            `  Segment ${si + 1} (${seg.alerts.length} alert${seg.alerts.length === 1 ? "" : "s"}): balance ${formatNaira(first.balanceBefore)} -> ${formatNaira(last.balanceAfter)}`,
+          );
+        }
+      });
+      if (g.flags.includes("ORDER_UNKNOWN")) {
+        lines.push(
+          "  Note: segment order and gap pairing are a best guess — no timestamps/dates prove them (ORDER_UNKNOWN).",
+        );
+      }
+      if (g.flags.includes("START_UNKNOWN")) {
+        lines.push(
+          "  Note: circuit — the starting balance is unknowable from the data (START_UNKNOWN).",
+        );
+      }
+    } else {
+      lines.push(`  ${label}:`);
+      g.timeline.forEach((a, pos) => lines.push(timelineLine(pos + 1, a)));
+      if (g.flags.includes("START_UNKNOWN")) {
+        lines.push(
+          "  Note: circuit — the starting balance is unknowable from the data (START_UNKNOWN).",
+        );
+      }
+      // Step 3 (issue #12): report what the bounded ambiguity count found.
+      const amb = data.ambiguity[i];
+      if (amb) reportAmbiguity(amb, lines, i, multi);
+      return;
     }
 
-    // Step 3 (issue #12): report what the bounded ambiguity count found.
-    const amb = data.ambiguity[i];
-    if (amb) {
-      if (amb.kind === "skipped") {
-        lines.push(
-          `  Note: ambiguity check skipped — too many alerts (${amb.edges.toLocaleString("en-GB")} > 5,000); order not counted.`,
-        );
-      } else if (amb.kind === "budget_cut") {
-        // Issue #40: the search budget cut before one full ordering was
-        // found — there is no ordering to display and no count to report.
-        lines.push(
-          "  Note: ambiguity check incomplete — the search budget ran out before one full ordering was found; order not counted.",
-        );
-      } else if (amb.ambiguous) {
-        const howMany = amb.searchComplete
-          ? `${amb.orderingCount}`
-          : `at least ${amb.orderingCount}`;
-        lines.push(`  AMBIGUOUS: ${howMany} valid orderings fit this data.`);
-        if (amb.firstDivergence) {
-          const posLabel = data.perGroup.length > 1 ? `Timeline ${i + 1}, position ` : "position ";
-          lines.push(
-            `    First divergence: ${posLabel}${amb.firstDivergence.position + 1} — ` +
-              `${amb.firstDivergence.alertA.id} vs ${amb.firstDivergence.alertB.id} ` +
-              `(${formatNaira(amb.firstDivergence.alertA.amount)} ${amb.firstDivergence.alertA.direction} vs ` +
-              `${formatNaira(amb.firstDivergence.alertB.amount)} ${amb.firstDivergence.alertB.direction}).`,
-          );
-        }
-        if (!amb.proven) {
-          lines.push(
-            "    The order shown is the deterministic choice, NOT proven by the data.",
-          );
-        } else {
-          lines.push("    The order shown agrees with the timestamps/dates (proven by that evidence).");
-        }
+    // The segments shape ends with the rebuilt timeline: every real alert in
+    // rebuilt order, positions shared across segments. (The trail branch
+    // printed its own timeline and returned above.)
+    lines.push(`  ${label}:`);
+    let pos = 0;
+    for (const seg of g.segments) {
+      for (const a of seg.alerts) {
+        pos += 1;
+        lines.push(timelineLine(pos, a));
       }
     }
   });
 
   return lines.join("\n");
+}
+
+/** One timeline row (shared by the trail and segments shapes). */
+function timelineLine(pos: number, a: NormalisedAlert): string {
+  const when =
+    a.ts !== undefined ? "  (ts)" : a.day !== undefined ? `  (day ${a.day})` : "";
+  return `    ${String(pos).padStart(3)}. ${a.id}  ${a.direction} ${formatNaira(a.amount).padStart(12)}  ${formatNaira(a.balanceBefore)} -> ${formatNaira(a.balanceAfter)}${when}`;
+}
+
+/** Signed net as "CR x" or "DR x" (credit = the account gained). */
+function netLabel(net: bigint): string {
+  return net >= 0n ? `CR ${formatNaira(net)}` : `DR ${formatNaira(-net)}`;
+}
+
+/** The Step 3 ambiguity verdict for one trail group (unchanged since #12). */
+function reportAmbiguity(
+  amb: AmbiguityResult,
+  lines: string[],
+  groupIndex: number,
+  multi: boolean,
+): void {
+  if (amb.kind === "skipped") {
+    lines.push(
+      `  Note: ambiguity check skipped — too many alerts (${amb.edges.toLocaleString("en-GB")} > 5,000); order not counted.`,
+    );
+    return;
+  }
+  if (amb.kind === "budget_cut") {
+    // Issue #40: the search budget cut before one full ordering was found —
+    // there is no ordering to display and no count to report.
+    lines.push(
+      "  Note: ambiguity check incomplete — the search budget ran out before one full ordering was found; order not counted.",
+    );
+    return;
+  }
+  if (!amb.ambiguous) return;
+  const howMany = amb.searchComplete ? `${amb.orderingCount}` : `at least ${amb.orderingCount}`;
+  lines.push(`  AMBIGUOUS: ${howMany} valid orderings fit this data.`);
+  if (amb.firstDivergence) {
+    const posLabel = multi ? `Timeline ${groupIndex + 1}, position ` : "position ";
+    lines.push(
+      `    First divergence: ${posLabel}${amb.firstDivergence.position + 1} — ` +
+        `${amb.firstDivergence.alertA.id} vs ${amb.firstDivergence.alertB.id} ` +
+        `(${formatNaira(amb.firstDivergence.alertA.amount)} ${amb.firstDivergence.alertA.direction} vs ` +
+        `${formatNaira(amb.firstDivergence.alertB.amount)} ${amb.firstDivergence.alertB.direction}).`,
+    );
+  }
+  lines.push(
+    amb.proven
+      ? "    The order shown agrees with the timestamps/dates (proven by that evidence)."
+      : "    The order shown is the deterministic choice, NOT proven by the data.",
+  );
 }
 
 // --- --json report (issue #7) -------------------------------------------------
@@ -330,6 +424,10 @@ function jsonAlert(a: NormalisedAlert): Record<string, unknown> {
 
 function jsonAmbiguity(a: AmbiguityResult): Record<string, unknown> {
   if (a.kind === "skipped") return { kind: "skipped", edges: a.edges };
+  if (a.kind === "budget_cut") {
+    // Issue #40: no ordering to show, no count to report — name the cap.
+    return { kind: "budget_cut", edges: a.edges };
+  }
   const o: Record<string, unknown> = {
     kind: "counted",
     ambiguous: a.ambiguous,
@@ -378,9 +476,21 @@ export function buildJsonReport(
     if (g.kind === "no_trail") return { kind: "no_trail", reason: g.reason };
     const amb = data.ambiguity[i];
     return {
-      kind: "trail",
-      alerts: g.timeline.map(jsonAlert),
+      kind: g.kind === "segments" ? "segments" : "trail",
+      // Real alerts in rebuilt order (gap edges carry no alerts).
+      alerts: (g.kind === "segments" ? g.segments.flatMap((s) => s.alerts) : g.timeline).map(jsonAlert),
       flags: g.flags,
+      // Gap edges are part of a segments group's story (issue #6): balances
+      // and net movement only, never invented transactions.
+      ...(g.kind === "segments"
+        ? {
+            gaps: g.gaps.map((gp) => ({
+              from: jsonMoney(gp.from),
+              to: jsonMoney(gp.to),
+              net: jsonMoney(gp.net),
+            })),
+          }
+        : {}),
       ambiguity: amb !== undefined ? jsonAmbiguity(amb) : null,
     };
   });

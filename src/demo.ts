@@ -4,12 +4,12 @@
 // names the status the file demonstrates, so the Saturday checkpoint
 // ("demo files reproduce COMPLETE, AMBIGUOUS, GAPS and INVALID") can be
 // judged at a glance. The banner says what the file *targets*; the report
-// underneath is always the pipeline's real, unfaked output — where a demo
-// depends on an unmerged issue, the note line says so.
+// underneath is always the pipeline's real, unfaked output.
 //
-// Issue #42: the report is src/report.ts's runPipeline — the exact module
-// the CLI calls — so the demo can no longer drift from `npx tsx src/cli.ts
-// demo/<file>`. tests/demo.test.ts pins the bytes.
+// Issues #42 and #6: the report is src/report.ts's runPipeline — the exact
+// module the CLI calls — so the demo can no longer drift from
+// `npx tsx src/cli.ts demo/<file>`. The GAPS demo now shows real segments
+// and GAP lines from gap filling. tests/demo.test.ts pins the bytes.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -28,12 +28,9 @@ type DemoCase = {
 
 const DEMOS: DemoCase[] = [
   { file: "sample-alerts.txt", target: "COMPLETE" },
-  {
-    file: "gaps-alerts.txt",
-    target: "GAPS",
-    pendingNote: "GAPS segments + net amounts need issue #6 (gap filling) — not merged yet.",
-  },
-  // Issue #12 (Step 3) is merged: the ambiguity counter really runs below.
+  // Issue #6 (Step 4) merged: the GAPS demo now reports segments + gaps.
+  { file: "gaps-alerts.txt", target: "GAPS" },
+  // Issue #12 (Step 3) merged: the ambiguity counter really runs below.
   { file: "ambiguous-alerts.txt", target: "AMBIGUOUS" },
   { file: "invalid-alerts.txt", target: "INVALID" },
 ];

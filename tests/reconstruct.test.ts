@@ -122,34 +122,42 @@ describe("reconstruct - zero balance is a valid node", () => {
   });
 });
 
-describe("reconstruct - no single trail", () => {  it("rejects a disconnected graph", () => {
+describe("reconstruct - no single trail becomes gap filling (issue #6)", () => {
+  it("fills a disconnected graph with gaps instead of rejecting it", () => {
+    // Was: no_trail. Since #6, Step 4 chains the components with dummy gap
+    // edges and reports segments + gaps — honest about the missing alerts.
     const comp1 = edge("CR", 10n, 100n); // 100 -> 110
     const comp2 = edge("CR", 10n, 500n); // 500 -> 510
     const result = reconstruct([comp1, comp2]);
-    expect(result.kind).toBe("no_trail");
+    expect(result.kind).toBe("segments");
+    if (result.kind !== "segments") return;
+    expect(result.gaps).toHaveLength(1);
+    expect(result.flags).toContain("ORDER_UNKNOWN");
   });
 
-  it("rejects two nodes with d=+1 (two starts)", () => {
-    // 100->110 and 200->210: each component is an open trail, so two +1 nodes.
+  it("fills two nodes with d=+1 (two starts) into segments with gaps", () => {
+    // 100->110 and 200->210: each component is an open trail; two +1 nodes
+    // means one free start plus one paired gap.
     const a = edge("CR", 10n, 100n);
     const b = edge("CR", 10n, 200n);
     const result = reconstruct([a, b]);
-    // Disconnected AND two +1 nodes; either way, not a single trail.
-    expect(result.kind).toBe("no_trail");
+    expect(result.kind).toBe("segments");
+    if (result.kind !== "segments") return;
+    expect(result.gaps).toHaveLength(1);
   });
 
-  it("rejects a graph where degrees are impossible (two -1, no +1)", () => {
-    // Two edges INTO one node from... need unique balances. 100->110, 120->110:
-    // node 110 has in=2 out=0 (d=-2), nodes 100 and 120 have d=+1 each. Two +1s.
-    const a = edge("CR", 10n, 100n);
-    const b = edge("CR", 10n, 120n); // both end at 110? no: b ends at 130.
-    // Construct properly: 100->110 and 120->110 means second edge is CR 10 from 120 -> 130, not 110.
-    // Instead: DR edges arriving at 110: 120 --(-10)--> 110 and 100 --(-10)--> 110.
+  it("fills a graph where degrees are impossible (two -1, no +1) into segments", () => {
+    // DR edges arriving at 110: 120 --(-10)--> 110 and 100 --(-10)--> 110.
+    // Nodes: 110 (d=-2), 120 (+1), 100 (+1). Not a single trail; Step 4
+    // repairs with one free -1 unit plus one paired dummy.
     const in1 = edge("DR", 10n, 120n); // 120 -> 110
     const in2 = edge("DR", 10n, 100n); // 100 -> 110
     const result = reconstruct([in1, in2]);
-    // Nodes: 110 (d=-2), 120 (+1), 100 (+1): two +1s -> no single trail.
-    expect(result.kind).toBe("no_trail");
+    expect(result.kind).toBe("segments");
+    if (result.kind !== "segments") return;
+    expect(result.gaps).toHaveLength(1);
+    // Every alert still present exactly once.
+    expect(result.segments.flatMap((s) => s.alerts)).toHaveLength(2);
   });
 });
 

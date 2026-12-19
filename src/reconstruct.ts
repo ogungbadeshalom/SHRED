@@ -1,17 +1,31 @@
 // reconstruct.ts — rebuild the ordered timeline from balance edges.
 //
-// Issue #4 scope: plan section 7, Steps 1–2 only. Each alert is a directed
-// edge balanceBefore -> balanceAfter in a multigraph whose nodes are balances.
-// A single trail covering every edge exists iff the degree condition holds
-// (at most one node with d=+1, at most one with d=-1, all others 0) and all
-// edges are connected. Hierholzer's algorithm builds the trail ITERATIVELY:
-// a recursive version overflows the call stack around 10k edges, and the plan
-// demands 100k edges reconstruct in a few seconds (plan section 9).
+// Steps 1–2 (issue #4): each alert is a directed edge balanceBefore ->
+// balanceAfter in a multigraph whose nodes are balances. A single trail
+// covering every edge exists iff the degree condition holds (at most one node
+// with d=+1, at most one with d=-1, all others 0) and all edges are
+// connected. Hierholzer's algorithm builds the trail ITERATIVELY: a recursive
+// version overflows the call stack around 10k edges, and the plan demands
+// 100k edges reconstruct in a few seconds (plan section 9).
+//
+// Step 4 (issue #6): when no single trail exists, alerts are MISSING. The
+// graph is augmented with dummy "gap" edges until an Eulerian trail exists
+// again, the trail is walked once, and every dummy edge cuts the trail into
+// segments of real alerts separated by gaps. A gap reports the balance it
+// jumps (X -> Y) and the net movement Y - X — never individual invented
+// transactions. Segment order is only provable with ts/day evidence.
 
 import type { NormalisedAlert } from "./normalise.js";
 
-/** Flags a reconstruction can raise (Step 2 raises only START_UNKNOWN). */
-export type ReconstructFlag = "START_UNKNOWN";
+/**
+ * Flags a reconstruction can raise. TIMESTAMP_CONFLICT belongs to Step 5
+ * (the ts cross-check) and is declared here so the status aggregation in
+ * report.ts already knows the full plan section 8 set; Step 4 never raises it.
+ */
+export type ReconstructFlag =
+  | "START_UNKNOWN"
+  | "ORDER_UNKNOWN"
+  | "TIMESTAMP_CONFLICT";
 
 export type TrailResult = {
   kind: "trail";
@@ -20,13 +34,45 @@ export type TrailResult = {
   flags: ReconstructFlag[];
 };
 
+/** One gap in the history: a jump from balance `from` to balance `to`. */
+export type GapInfo = {
+  /** Balance where real alerts stop (the alert that fired last is gone). */
+  from: bigint; // kobo
+  /** Balance where real alerts resume (the missing alert's end balance). */
+  to: bigint; // kobo
+  /** to - from: positive = net credit, negative = net debit (kobo). */
+  net: bigint;
+};
+
+/** One run of real alerts between gaps. */
+export type SegmentInfo = {
+  /** Real alerts, in rebuilt order. Alerts are only ever input alerts. */
+  alerts: NormalisedAlert[];
+};
+
+/**
+ * Step 4 result: the input did not form one trail, so the history has holes.
+ * Segments and gaps ALTERNATE: item 0 is a segment (possibly empty — a gap can
+ * start the history), then gap, segment, gap, ... ending with a segment
+ * (possibly empty). Concatenating segments' balances through gaps reconstructs
+ * the whole span; gaps carry no alerts.
+ */
+export type SegmentsResult = {
+  kind: "segments";
+  /** Segments of real alerts in rebuilt order (all segments, even empty ones). */
+  segments: SegmentInfo[];
+  /** Gaps in trail order, aligned with the segment boundaries. */
+  gaps: GapInfo[];
+  flags: ReconstructFlag[];
+};
+
 export type NoTrailResult = {
   kind: "no_trail";
-  /** Human-readable reason no single trail exists (gaps are Saturday's work). */
+  /** Human-readable reason no single trail exists (kept for empty input edge cases). */
   reason: string;
 };
 
-export type ReconstructResult = TrailResult | NoTrailResult;
+export type ReconstructResult = TrailResult | SegmentsResult | NoTrailResult;
 
 /**
  * Group alerts by their acct tag (plan section 7): each tag is its own group,
@@ -160,8 +206,9 @@ export function eulerianStart(
 }
 
 /**
- * Reconstruct one account group (Steps 1–2). Pure and deterministic.
- * An empty group is trivially a (complete, empty) trail.
+ * Reconstruct one account group (Steps 1–2, then Step 4 when the graph is
+ * deficient). Pure and deterministic. An empty group is trivially a
+ * (complete, empty) trail.
  */
 export function reconstruct(alerts: readonly NormalisedAlert[]): ReconstructResult {
   if (alerts.length === 0) {
@@ -170,21 +217,51 @@ export function reconstruct(alerts: readonly NormalisedAlert[]): ReconstructResu
 
   // ---- Steps 1–2: graph, degrees, existence, deterministic start ----------
   const graph = buildGraph(alerts);
-  const { outAdj } = graph;
   const startChoice = eulerianStart(alerts, graph);
-  if (!startChoice.ok) {
-    return { kind: "no_trail", reason: startChoice.reason };
+  if (startChoice.ok) {
+    const walked = walkTrail(graph, alerts.length, alerts, startChoice.start);
+    if (walked === undefined) {
+      // Unreachable when the degree + connectivity checks pass; kept as a
+      // safety net so a bug can never silently drop alerts.
+      return { kind: "no_trail", reason: "internal: trail did not cover every edge" };
+    }
+    const timeline: NormalisedAlert[] = [];
+    for (let i = walked.length - 1; i >= 0; i--) {
+      timeline.push(alerts[walked[i] as number] as NormalisedAlert);
+    }
+    return { kind: "trail", timeline, flags: startChoice.flags };
   }
-  const start = startChoice.start;
-  const flags = startChoice.flags;
 
-  // ---- Hierholzer, iterative ----------------------------------------------
+  // ---- Step 4 (issue #6): no single trail -> fill the gaps ----------------
+  return fillGaps(alerts, graph);
+}
+
+/**
+ * Iterative Hierholzer over a graph whose edges are indexed 0..nEdges-1 with
+ * out-adjacency in graph.outAdj and edge targets given by targetOf(edgeIndex).
+ * Returns edge indices in POP order (reverse of the trail), or undefined if
+ * the walk dead-ends before covering every edge (defensive; callers treat it
+ * as an internal error).
+ */
+function walkTrail(
+  graph: EdgeGraph,
+  nEdges: number,
+  alerts: readonly NormalisedAlert[] | undefined,
+  start: bigint,
+  // For the alert graph, targets come from alerts[i].balanceAfter. The
+  // augmented graph exposes targets directly, so callers pass a closure.
+  targetOf?: (ei: number) => bigint,
+): number[] | undefined {
+  const resolve =
+    targetOf ??
+    ((ei: number) => (alerts as readonly NormalisedAlert[])[ei]!.balanceAfter);
+  const { outAdj } = graph;
   // Edge-index stack frames: (node, edge used to enter that node). When a node
   // has no unused out-edge we pop it and record its entering edge; the edges
   // recorded in reverse form the Eulerian trail. Each edge is consumed exactly
   // once, so the loop is O(edges) overall.
   const nextEdgePointer = new Map<bigint, number>(); // scan position in outAdj[v]
-  const used = new Uint8Array(alerts.length);
+  const used = new Uint8Array(nEdges);
   const stack: { node: bigint; enterEdge: number }[] = [{ node: start, enterEdge: -1 }];
   const walked: number[] = []; // edge indices, in pop order (reverse of trail)
 
@@ -200,8 +277,7 @@ export function reconstruct(alerts: readonly NormalisedAlert[]): ReconstructResu
         if (!used[ei]) {
           nextEdgePointer.set(frame.node, ptr);
           used[ei] = 1;
-          const a = alerts[ei] as NormalisedAlert;
-          stack.push({ node: a.balanceAfter, enterEdge: ei });
+          stack.push({ node: resolve(ei), enterEdge: ei });
           advanced = true;
           break;
         }
@@ -214,17 +290,502 @@ export function reconstruct(alerts: readonly NormalisedAlert[]): ReconstructResu
     }
   }
 
-  if (walked.length !== alerts.length) {
-    // Unreachable when the degree + connectivity checks pass; kept as a
-    // safety net so a bug can never silently drop alerts.
-    return { kind: "no_trail", reason: "internal: trail did not cover every edge" };
+  return walked.length === nEdges ? walked : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Step 4 (issue #6): gap filling.
+// ---------------------------------------------------------------------------
+
+/**
+ * One augmented edge: either a real alert (edgeIndex into alerts) or a dummy
+ * gap edge (realIndex = -1, gap holds its identity for reporting).
+ */
+type AugEdge =
+  | { real: true; edgeIndex: number }
+  | { real: false; from: bigint; to: bigint };
+
+/**
+ * The augmented multigraph for gap filling: the real alert edges plus dummy
+ * gap edges, sharing ONE index space (alerts first, then dummies). Nodes and
+ * out-adjacency match EdgeGraph's shape so walkTrail can run unchanged.
+ */
+type AugGraph = {
+  outAdj: Map<bigint, number[]>;
+  nodes: Set<bigint>;
+  edges: AugEdge[];
+};
+
+/**
+ * Degree units needing repair at a node: d(v) = out - in.
+ *  - d < 0: |d| outgoing alerts are missing — this node LOST alerts that
+ *    fired FROM here (they left this balance and their edge is gone).
+ *  - d > 0: |d| incoming alerts are missing — this node GAINED balance by
+ *    events whose edges never arrived.
+ * One unit of +1 and one of -1 are free: they are simply the true start and
+ * end of the history.
+ */
+type Repair = { deficits: Map<bigint, number>; surpluses: Map<bigint, number> };
+
+/** Compute the repair units per node (plan section 7, step 4). */
+function repairUnits(graph: EdgeGraph): Repair {
+  const deficits = new Map<bigint, number>();
+  const surpluses = new Map<bigint, number>();
+  for (const v of graph.nodes) {
+    const d = (graph.outAdj.get(v)?.length ?? 0) - (graph.inCount.get(v) ?? 0);
+    if (d < 0) deficits.set(v, -d);
+    else if (d > 0) surpluses.set(v, d);
+  }
+  return { deficits, surpluses };
+}
+
+/**
+ * Deterministic candidate ordering for pairing and start/end choice:
+ * ascending balance. BigInt sort is numeric (a Map's insertion order or a
+ * default string sort would both leak input order into the result).
+ */
+function sortedBalances(m: ReadonlyMap<bigint, number>): bigint[] {
+  return [...m.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
+ * Free start choice under complete ts/day evidence: the surplus node whose
+ * outgoing alerts start earliest — the true first alert fired from there, so
+ * its balance is the best provable history start (plan section 7, step 4:
+ * use ts/day to choose pairing and order). Returns undefined when the
+ * evidence is incomplete (not every alert carries the key), so callers fall
+ * back to balance order. Ties break by smaller balance: deterministic.
+ */
+function evidenceStart(
+  alerts: readonly NormalisedAlert[],
+  surplusNodes: readonly bigint[],
+  kind: "ts" | "day",
+): bigint | undefined {
+  const keyed = alerts.every((a) => (kind === "ts" ? a.ts !== undefined : a.day !== undefined));
+  if (!keyed) return undefined;
+  let best: bigint | undefined;
+  let bestKey: number | undefined;
+  for (const v of surplusNodes) {
+    // A surplus node always has an outgoing alert (d = out - in > 0); the
+    // loop is defensive anyway.
+    let k: number | undefined;
+    for (const a of alerts) {
+      if (a.balanceBefore !== v) continue;
+      const ka = kind === "ts" ? (a.ts as number) : dayKeyNum(a.day as string);
+      if (k === undefined || ka < k) k = ka;
+    }
+    if (k === undefined) continue;
+    if (bestKey === undefined || k < bestKey || (k === bestKey && v < (best as bigint))) {
+      best = v;
+      bestKey = k;
+    }
+  }
+  return best;
+}
+
+/**
+ * Free end choice under complete ts/day evidence: the deficit node whose
+ * incoming alerts arrive latest — the true last alert landed there. Deficit
+ * nodes always have an incoming alert (d < 0 means in > out). Ties break by
+ * larger balance: deterministic.
+ */
+function evidenceEnd(
+  alerts: readonly NormalisedAlert[],
+  deficitNodes: readonly bigint[],
+  kind: "ts" | "day",
+): bigint | undefined {
+  const keyed = alerts.every((a) => (kind === "ts" ? a.ts !== undefined : a.day !== undefined));
+  if (!keyed) return undefined;
+  let best: bigint | undefined;
+  let bestKey: number | undefined;
+  for (const v of deficitNodes) {
+    let k: number | undefined;
+    for (const a of alerts) {
+      if (a.balanceAfter !== v) continue;
+      const ka = kind === "ts" ? (a.ts as number) : dayKeyNum(a.day as string);
+      if (k === undefined || ka > k) k = ka;
+    }
+    if (k === undefined) continue;
+    if (bestKey === undefined || k > bestKey || (k === bestKey && v > (best as bigint))) {
+      best = v;
+      bestKey = k;
+    }
+  }
+  return best;
+}
+
+/** Day string to a comparable number: "MM-DD" -> MMDD, "YYYY-MM-DD" -> YYYYMMDD. */
+function dayKeyNum(day: string): number {
+  const parts = day.split("-");
+  if (parts.length === 3) {
+    const y = Number(parts[0]);
+    const m = Number(parts[1]);
+    const d = Number(parts[2]);
+    return Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d)
+      ? y * 10000 + m * 100 + d
+      : Number.NaN;
+  }
+  if (parts.length === 2) {
+    const m = Number(parts[0]);
+    const d = Number(parts[1]);
+    return Number.isFinite(m) && Number.isFinite(d) ? m * 100 + d : Number.NaN;
+  }
+  return Number.NaN;
+}
+
+/**
+ * Pair deficit units to surplus units with dummy gap edges, after setting the
+ * free start (one surplus unit) and free end (one deficit unit) aside.
+ *
+ * Determinism: candidates are visited in ascending balance order on BOTH
+ * sides, so the pairing is a pure function of the balances (input order never
+ * leaks in). A node can carry several units — it then appears once per unit.
+ */
+function pairGaps(
+  deficits: Map<bigint, number>,
+  surpluses: Map<bigint, number>,
+  edges: AugEdge[],
+): void {
+  const froms: bigint[] = [];
+  for (const [v, n] of deficits) for (let i = 0; i < n; i++) froms.push(v);
+  const tos: bigint[] = [];
+  for (const [v, n] of surpluses) for (let i = 0; i < n; i++) tos.push(v);
+  froms.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  tos.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  // Units were built 1:1 (deficits total equals surpluses total — every
+  // unbalanced node was filed on one side), so zip them.
+  const n = Math.min(froms.length, tos.length);
+  for (let i = 0; i < n; i++) {
+    edges.push({ real: false, from: froms[i] as bigint, to: tos[i] as bigint });
+  }
+}
+
+/**
+ * Connected components over the undirected view of the edges given so far
+ * (real alerts plus any dummies already pushed). Isolated nodes (no edges at
+ * all) do not appear — callers treat a missing entry as its own component.
+ */
+function componentsOfEdges(
+  edges: readonly AugEdge[],
+  alerts: readonly NormalisedAlert[],
+): Map<bigint, bigint> {
+  const adj = new Map<bigint, bigint[]>();
+  const link = (a: bigint, b: bigint) => {
+    const la = adj.get(a);
+    if (la) la.push(b);
+    else adj.set(a, [b]);
+    const lb = adj.get(b);
+    if (lb) lb.push(a);
+    else adj.set(b, [a]);
+  };
+  const endpoints = (e: AugEdge): [bigint, bigint] =>
+    e.real
+      ? [(alerts[e.edgeIndex] as NormalisedAlert).balanceBefore, (alerts[e.edgeIndex] as NormalisedAlert).balanceAfter]
+      : [e.from, e.to];
+  for (const e of edges) {
+    const [a, b] = endpoints(e);
+    if (a === b) continue; // self-loop links nothing new, but is its own comp
+    link(a, b);
+  }
+  // Self-loops with no other edge still need a component entry.
+  for (const e of edges) {
+    const [a, b] = endpoints(e);
+    if (a === b && !adj.has(a)) adj.set(a, []);
   }
 
-  const timeline: NormalisedAlert[] = [];
-  for (let i = walked.length - 1; i >= 0; i--) {
-    timeline.push(alerts[walked[i] as number] as NormalisedAlert);
+  const comp = new Map<bigint, bigint>();
+  for (const v of adj.keys()) {
+    if (comp.has(v)) continue;
+    const root = v;
+    const queue = [v];
+    comp.set(v, root);
+    for (let qi = 0; qi < queue.length; qi++) {
+      const cur = queue[qi] as bigint;
+      for (const w of adj.get(cur) ?? []) {
+        if (!comp.has(w)) {
+          comp.set(w, root);
+          queue.push(w);
+        }
+      }
+    }
   }
-  return { kind: "trail", timeline, flags };
+  return comp;
+}
+
+/**
+ * The smallest balance of each component (its representative). Used to chain
+ * components in a stable order.
+ */
+function componentReps(comp: ReadonlyMap<bigint, bigint>): bigint[] {
+  const best = new Map<bigint, bigint>();
+  for (const [v, root] of comp) {
+    const cur = best.get(root);
+    if (cur === undefined || v < cur) best.set(root, v);
+  }
+  return [...best.values()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** Unused now that chaining is connectivity-driven; kept out of the API. */
+function repOf(root: bigint, comp: ReadonlyMap<bigint, bigint>): bigint {
+  let rep = root;
+  for (const [v, r] of comp) {
+    if (r === root && v < rep) rep = v;
+  }
+  return rep;
+}
+void repOf;
+
+/**
+ * Step 4 driver (plan section 7, step 4): build the augmented graph, walk it
+ * with Hierholzer, cut at dummy edges. Pure and deterministic.
+ */
+function fillGaps(alerts: readonly NormalisedAlert[], graph: EdgeGraph): SegmentsResult {
+  const flags: ReconstructFlag[] = [];
+  const { deficits, surpluses } = repairUnits(graph);
+
+  // ---- Free start and end (one +1 and one -1 unit each) --------------------
+  // The +1 node is the history's true start; the -1 node its true end. When
+  // every alert carries ts (or day) the earliest-key candidate is the best
+  // provable choice; otherwise the smallest balance start / largest balance
+  // end keeps the result deterministic and label the order a best guess.
+  let start: bigint | undefined;
+  let end: bigint | undefined;
+  const surplusNodes = sortedBalances(surpluses);
+  const deficitNodes = sortedBalances(deficits);
+  if (surplusNodes.length > 0 && deficitNodes.length > 0) {
+    const sTs = evidenceStart(alerts, surplusNodes, "ts");
+    const dTs = evidenceEnd(alerts, deficitNodes, "ts");
+    if (sTs !== undefined && dTs !== undefined) {
+      start = sTs;
+      end = dTs;
+    } else {
+      const sDay = evidenceStart(alerts, surplusNodes, "day");
+      const dDay = evidenceEnd(alerts, deficitNodes, "day");
+      if (sDay !== undefined && dDay !== undefined) {
+        start = sDay;
+        end = dDay;
+      } else {
+        start = surplusNodes[0];
+        end = deficitNodes[deficitNodes.length - 1] as bigint;
+      }
+    }
+    // Consume the free units.
+    dec(surpluses, start as bigint);
+    dec(deficits, end as bigint);
+  }
+
+  // ---- Pair the remaining units into dummy gap edges -----------------------
+  const edges: AugEdge[] = alerts.map((a, i) => ({ real: true as const, edgeIndex: i }));
+  pairGaps(deficits, surpluses, edges);
+
+  // ---- Chain still-disconnected components ---------------------------------
+  // Dummy edges paired by degree can still leave the multigraph disconnected
+  // (e.g. two balanced circuits). Chain: end-node -> rep(c1) -> ... -> rep(ck)
+  // -> start-node. Each chain edge is a reported gap, which is honest: money
+  // cannot teleport between unrelated balance regions without missing alerts.
+  const allBalanced = surpluses.size === 0 && deficits.size === 0;
+  if (allBalanced) {
+    // No free endpoints exist (pure multi-circuit input). Chain every pair of
+    // components with an opposed edge pair (c1 -> c2 and c2 -> c1): degree-
+    // neutral everywhere, so the all-balanced Eulerian condition survives,
+    // and each half reports honestly as a gap there and a gap back. With no
+    // provable start, the walk begins at the smallest balance node —
+    // START_UNKNOWN, same rule as Step 2's circuit.
+    const comp = componentsOfEdges(edges, alerts);
+    const reps = componentReps(comp);
+    flags.push("START_UNKNOWN");
+    for (let i = 0; i + 1 < reps.length; i++) {
+      const a = reps[i] as bigint;
+      const b = reps[i + 1] as bigint;
+      edges.push({ real: false, from: a, to: b });
+      edges.push({ real: false, from: b, to: a });
+    }
+  } else {
+    // start/end exist (free units were consumed above).
+    const s = start as bigint;
+    const e = end as bigint;
+    // Pairing edges may already join some components. Compute connectivity
+    // over real + pairing edges; chain ONLY the components still apart.
+    const comp = componentsOfEdges(edges, alerts);
+    const repS = comp.get(s);
+    const repE = comp.get(e);
+    if (repS === undefined || repE === undefined || repS !== repE) {
+      // s's and e's components are still separate (or one is isolated).
+      // Chain every component not yet joined to s's: e -> rep(c1) -> ...
+      // -> rep(ck) -> s. Each chain edge is a reported gap (money cannot
+      // teleport between unrelated balance regions without missing alerts).
+      const reps = componentReps(comp);
+      const repSx = repS ?? s; // an isolated node is its own component
+      const chain = reps.filter((r) => {
+        const cr = comp.get(r) ?? r;
+        return cr !== repSx && cr !== repE;
+      });
+      let prev = e;
+      for (const r of chain) {
+        edges.push({ real: false, from: prev, to: r });
+        prev = r;
+      }
+      edges.push({ real: false, from: prev, to: s });
+    } else {
+      // s and e already share a component — but other components may still
+      // dangle. Splice each dangling component in with an opposed edge pair
+      // (c -> x and x -> c): net degree change at every node is ZERO, so the
+      // Eulerian condition is preserved, and each half reports honestly as a
+      // gap there and a gap back.
+      const reps = componentReps(comp);
+      const anchor = s;
+      for (const r of reps) {
+        const cr = comp.get(r) ?? r;
+        if (cr === repS) continue;
+        edges.push({ real: false, from: r, to: anchor });
+        edges.push({ real: false, from: anchor, to: r });
+      }
+    }
+  }
+
+  // ---- Build the augmented graph and run Hierholzer ------------------------
+  const aug = buildAugGraph(edges, alerts);
+  const walked = walkTrail(
+    { outAdj: aug.outAdj, inCount: new Map(), nodes: aug.nodes },
+    edges.length,
+    undefined,
+    augStart(aug, start),
+    (ei) => {
+      const e = edges[ei] as AugEdge;
+      return e.real ? (alerts[e.edgeIndex] as NormalisedAlert).balanceAfter : e.to;
+    },
+  );
+  if (walked === undefined) {
+    // Defensive: the degree arithmetic guarantees an Eulerian trail on the
+    // augmented graph (every node balanced after repair). If the invariant
+    // ever breaks, say so rather than silently returning a wrong history.
+    return {
+      kind: "segments",
+      segments: [],
+      gaps: [],
+      flags: pushUnique(flags, "ORDER_UNKNOWN"),
+    };
+  }
+
+  // walked is in reverse pop order; flip it to trail order.
+  const trail: AugEdge[] = [];
+  for (let i = walked.length - 1; i >= 0; i--) trail.push(edges[walked[i] as number] as AugEdge);
+
+  // ---- Cut the trail at each dummy edge into segments and gaps -------------
+  return cutTrail(trail, alerts, flags);
+}
+
+/** Decrement one unit of v's count, removing the entry at zero. */
+function dec(m: Map<bigint, number>, v: bigint): void {
+  const n = m.get(v);
+  if (n === undefined) return;
+  if (n <= 1) m.delete(v);
+  else m.set(v, n - 1);
+}
+
+function buildAugGraph(edges: readonly AugEdge[], alerts: readonly NormalisedAlert[]): AugGraph {
+  const outAdj = new Map<bigint, number[]>();
+  const nodes = new Set<bigint>();
+  const push = (from: bigint, ei: number) => {
+    const list = outAdj.get(from);
+    if (list) list.push(ei);
+    else outAdj.set(from, [ei]);
+  };
+  for (let ei = 0; ei < edges.length; ei++) {
+    const e = edges[ei] as AugEdge;
+    const from = e.real ? (alerts[e.edgeIndex] as NormalisedAlert).balanceBefore : e.from;
+    const to = e.real ? (alerts[e.edgeIndex] as NormalisedAlert).balanceAfter : e.to;
+    push(from, ei);
+    nodes.add(from);
+    nodes.add(to);
+  }
+  return { outAdj, nodes, edges: [...edges] };
+}
+
+/** Start node for the augmented walk: the chosen start, else the first node. */
+function augStart(aug: AugGraph, start: bigint | undefined): bigint {
+  if (start !== undefined) return start;
+  // All-balanced cycle: any node works; smallest keeps it deterministic.
+  let smallest: bigint | undefined;
+  for (const v of aug.nodes) {
+    if (smallest === undefined || v < smallest) smallest = v;
+  }
+  return smallest as bigint;
+}
+
+/** Add only when absent (flags stay a set). */
+function pushUnique(flags: ReconstructFlag[], f: ReconstructFlag): ReconstructFlag[] {
+  return flags.includes(f) ? flags : [...flags, f];
+}
+
+/**
+ * Cut the Eulerian trail of the augmented graph at each dummy edge
+ * (plan section 7, step 4): between two dummy edges sits one segment of real
+ * alerts; each dummy edge becomes one GapInfo. Real edges contribute their
+ * alert in trail order; nothing is invented — gap edges carry balances only.
+ *
+ * ORDER_UNKNOWN (plan: pairing and segment order are only provable with
+ * ts/day): without complete evidence, or when the chosen order disagrees
+ * with it, the flag goes on. With complete ts (or day) evidence AND a
+ * non-decreasing order, the segment order is proven and no flag is raised.
+ */
+function cutTrail(
+  trail: readonly AugEdge[],
+  alerts: readonly NormalisedAlert[],
+  flags: ReconstructFlag[],
+): SegmentsResult {
+  const segments: SegmentInfo[] = [];
+  const gaps: GapInfo[] = [];
+  let current: NormalisedAlert[] = [];
+
+  const flush = () => {
+    segments.push({ alerts: current });
+    current = [];
+  };
+
+  for (const e of trail) {
+    if (e.real) {
+      current.push(alerts[e.edgeIndex] as NormalisedAlert);
+    } else {
+      flush();
+      gaps.push({ from: e.from, to: e.to, net: e.to - e.from });
+    }
+  }
+  flush();
+
+  // Even index = segment, odd = gap (they alternate by construction).
+  const allTs = alerts.every((a) => a.ts !== undefined);
+  const allDay = alerts.every((a) => a.day !== undefined);
+  if (!orderProven(trail, alerts, allTs ? "ts" : allDay ? "day" : undefined)) {
+    flags.push("ORDER_UNKNOWN");
+  }
+
+  return { kind: "segments", segments, gaps, flags };
+}
+
+/**
+ * Is the rebuilt segment order proven? Only when every alert shares a time
+ * key AND the segment sequence is non-decreasing by that key (a segment's
+ * key is the smallest key among its alerts). Day evidence is coarse, so
+ * non-decreasing is the strongest claim made there too.
+ */
+function orderProven(
+  trail: readonly AugEdge[],
+  alerts: readonly NormalisedAlert[],
+  kind: "ts" | "day" | undefined,
+): boolean {
+  if (kind === undefined) return false;
+  const keyOfAlert = (a: NormalisedAlert): number =>
+    kind === "ts" ? (a.ts as number) : dayKeyNum(a.day as string);
+  let prev: number | undefined;
+  for (const e of trail) {
+    if (!e.real) continue;
+    const k = keyOfAlert(alerts[e.edgeIndex] as NormalisedAlert);
+    if (Number.isNaN(k)) return false;
+    if (prev !== undefined && k < prev) return false;
+    prev = k;
+  }
+  return true;
 }
 
 /**

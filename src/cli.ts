@@ -10,9 +10,9 @@
 // --json (issue #7): the same report machine-readable. ALL money is emitted
 // as JSON strings — kobo plus a formatted naira string — because bigint
 // cannot survive JSON.stringify (plan rule 3). The pipeline, the text
-// report and the JSON report all live in report.ts (issue #42), shared
-// with the demo runner; this file owns argument parsing, input reading and
-// the exit-code discipline.
+// report and the JSON report all live in report.ts (issues #42 and #6),
+// shared with the demo runner; this file owns argument parsing, input
+// reading and the exit-code discipline.
 //
 // runCliMain is the in-process entry point the property tests drive; main()
 // is a thin subprocess wrapper around it. Neither throws on bad input, and

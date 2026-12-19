@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 // Issue #23: the demo/ samples must reproduce the four statuses. GAPS
-// segments still need #6 (gap filling); AMBIGUOUS counting is live since #12.
-// The demo never fakes a status (plan rule 5).
+// segments + net amounts are live since #6 (gap filling); AMBIGUOUS counting
+// is live since #12. The demo never fakes a status (plan rule 5).
 //
 // Issue #42: the demo runner and the CLI share one pipeline + report
 // (src/report.ts). The byte-identity test below pins them together: for each
@@ -53,16 +53,16 @@ describe("demo files - one per status (issue #23)", () => {
     expect(stdout).toContain("Alerts read: 12");
   });
 
-  it("GAPS: gaps-alerts.txt flags GAPS as the headline (segments still need #6)", () => {
+  it("GAPS: gaps-alerts.txt reports segments + a GAP line with the net movement (#6)", () => {
     const { status, stdout } = runCli([demoFile("gaps-alerts.txt")]);
     expect(status).toBe(0);
-    // The degrees prove no single trail exists, and the headline now says
-    // GAPS (issue #12 wires the status aggregation). #6 replaces the
-    // diagnosis line with segments + a "GAP: net ..." line + ORDER_UNKNOWN.
-    expect(stdout).toContain("Status: GAPS");
-    expect(stdout).toContain("do not chain into one continuous history");
-    // No segment report exists yet (that is #6's gap filling, not #12).
-    expect(stdout).not.toContain("GAP:");
+    // Issue #6 landed: gap filling cuts the trail at the hole and reports
+    // the net movement, never inventing the missing transactions.
+    expect(stdout).toContain("Status: GAPS (ORDER_UNKNOWN)");
+    expect(stdout).toContain("Segment 1 (3 alerts): balance 10,000.00 -> 13,500.00");
+    expect(stdout).toContain("GAP: missing alerts, net DR 3,000.00 (13,500.00 -> 10,500.00)");
+    expect(stdout).toContain("Segment 2 (2 alerts): balance 10,500.00 -> 15,350.00");
+    expect(stdout).toContain("ORDER_UNKNOWN"); // no ts/day: best guess order
   });
 
   it("AMBIGUOUS: ambiguous-alerts.txt is flagged AMBIGUOUS, never picked silently (#12)", () => {
