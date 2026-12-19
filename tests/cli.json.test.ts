@@ -9,6 +9,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { buildJsonReport, type PipelineData } from "../src/report.js";
 
 // Subprocess tests (tsx cold start ~1-2s per spawn; see cli.test.ts).
 vi.setConfig({ testTimeout: 30_000 });
@@ -298,8 +299,106 @@ describe("cli --json", () => {
     expect(r.timelines[0]!.ambiguity).toEqual({ kind: "budget_cut", edges: 54 });
   });
 
-  it("exit 2 with a clear message when the input exceeds the line cap (no report, no stack trace)", () => {
-    // 200,001 lines is a rejection (plan section 9): clear message, exit 2.
+  it("pins the ambiguity block for an AMBIGUOUS circuit — all money as strings (issue #54)", () => {
+    // Two CR alerts share balances 100.00 -> 600.00 (two valid orderings);
+    // distinct refs keep dedupe from eating the twins. The ambiguity block
+    // is load-bearing for --json consumers: its shape is pinned here.
+    const input = [
+      "CR 500.00 600.00 ref=UP1",
+      "DR 500.00 100.00 ref=DOWN",
+      "CR 500.00 600.00 ref=UP2",
+      "",
+    ].join("\n");
+    const { status, json } = runJson(["-"], input);
+    expect(status).toBe(0);
+    const r = json as {
+      status: string;
+      flags: string[];
+      timelines: Array<{ kind: string; ambiguity: Record<string, unknown> }>;
+    };
+    expect(r.status).toBe("AMBIGUOUS");
+    // The headline alone carries AMBIGUOUS; the flag SET stays empty (the
+    // flag list holds reconstruction flags, and a counted search raises none).
+    expect(r.flags).toEqual([]);
+    const amb = r.timelines[0]!.ambiguity;
+    expect(amb.kind).toBe("counted");
+    expect(amb.ambiguous).toBe(true);
+    expect(amb.orderingCount).toBe(2);
+    expect(amb.searchComplete).toBe(true);
+    expect(amb.proven).toBe(false);
+    expect(amb.evidence).toBe("none");
+    // firstDivergence names the position and BOTH alternative alerts, with
+    // amounts as JSON strings (kobo + naira) — never a JSON number.
+    const fd = amb.firstDivergence as {
+      position: number;
+      alertA: Record<string, unknown>;
+      alertB: Record<string, unknown>;
+    };
+    expect(fd.position).toBe(0);
+    for (const side of [fd.alertA, fd.alertB]) {
+      expect(side.id).toMatch(/^a\d$/);
+      expect(["CR", "DR"]).toContain(side.direction);
+      expectMoney(side.amount, "firstDivergence amount");
+      expect((side.amount as Money).kobo).toBe("50000");
+    }
+    expect([fd.alertA.id, fd.alertB.id]).toEqual(["a1", "a3"]);
+  });
+
+  it("pins the no_trail timeline entry shape via buildJsonReport — kind + reason, NO alerts key (issue #54)", () => {
+    // Through the CLI a no_trail group is unreachable since #6: reconstruct
+    // gap-fills every failed existence check into kind "segments" (and the
+    // empty trail case returns kind "trail"). The shape is still part of the
+    // buildJsonReport contract — report.ts:631 maps a no_trail group to
+    // exactly { kind, reason } — so it is pinned at the unit level with the
+    // same builder the CLI calls.
+    const data: PipelineData = {
+      alertsRead: 2,
+      parseProblems: [],
+      normaliseProblems: [],
+      dedupe: { kept: [], removed: [], possible: [] },
+      perGroup: [
+        {
+          kind: "no_trail",
+          reason: "balances do not chain into one continuous history (alerts are missing)",
+        },
+      ],
+      ambiguity: [],
+      tsChecks: [],
+      yearGiven: false,
+    };
+    const parsed = JSON.parse(
+      buildJsonReport(data, "GAPS", ["GAPS"], []),
+    ) as { timelines: Array<Record<string, unknown>> };
+    expect(parsed.timelines).toHaveLength(1);
+    const entry = parsed.timelines[0]!;
+    // Exactly the two keys — "alerts" must NOT exist on a no_trail entry.
+    expect(Object.keys(entry).sort()).toEqual(["kind", "reason"]);
+    expect(entry.kind).toBe("no_trail");
+    expect(entry.reason).toBe(
+      "balances do not chain into one continuous history (alerts are missing)",
+    );
+  });
+
+  it("pins balanceProblems[{line, code, message}] for overdraft rejections (issue #54)", () => {
+    // Without --allow-overdraft, a CR that implies a negative balance before
+    // is rejected per line; the JSON must list it with correct line numbers.
+    const input = "CR 100.00 50.00\nCR 50.00 250.00\n";
+    const { status, json } = runJson(["-"], input);
+    expect(status).toBe(0);
+    const r = json as {
+      status: string;
+      dropped: number;
+      balanceProblems: Array<Record<string, unknown>>;
+    };
+    expect(r.status).toBe("INVALID");
+    expect(r.dropped).toBe(1);
+    expect(r.balanceProblems).toHaveLength(1);
+    expect(r.balanceProblems[0]!.line).toBe(1);
+    expect(r.balanceProblems[0]!.code).toBe("NEGATIVE_BALANCE");
+    expect(r.balanceProblems[0]!.message).toContain("negative balance before");
+  });
+
+  it("exit 2 with a clear message when the input exceeds the line cap (no report, no stack trace)", () => {    // 200,001 lines is a rejection (plan section 9): clear message, exit 2.
     const input = "CR 1.00 2.00\n".repeat(200_001);
     const res = run(["-"], input);
     expect(res.status).toBe(2);
