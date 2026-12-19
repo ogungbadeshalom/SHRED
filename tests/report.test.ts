@@ -114,6 +114,30 @@ describe("runPipeline — gap report shape (issue #6)", () => {
     expect(report).toContain("Status: COMPLETE");
     expect(report).not.toContain("GAP:");
   });
+
+  it("dedupes repeated flags on the status line (issue #66)", () => {
+    // Two gappy groups (each an unconnected pair under its own acct tag), both
+    // raising ORDER_UNKNOWN. Each group's own flags are real, but the status
+    // line lists every group's flags — the same flag twice is noise, and plan
+    // section 8's status set has no notion of "two ORDER_UNKNOWNs".
+    const { report, status, flags } = runPipeline(
+      [
+        "CR 10.00 100.50 acct=1111", // 100.50 -> 110.50, disconnected
+        "CR 10.00 120.50 acct=1111", //   from the next: GAPS, ORDER_UNKNOWN
+        "CR 10.00 100.50 acct=2222", // same shape in the second account
+        "CR 10.00 120.50 acct=2222",
+      ].join("\n"),
+    );
+    expect(status).toBe("GAPS");
+    // The flag set itself has each flag exactly once.
+    expect(flags).toEqual(["ORDER_UNKNOWN"]);
+    // And the printed status line does not repeat it.
+    expect(report).toContain("Status: GAPS (ORDER_UNKNOWN)");
+    expect(report).not.toContain("ORDER_UNKNOWN, ORDER_UNKNOWN");
+    // Both groups are still shown with their segments.
+    expect(report).toContain("Segments 1");
+    expect(report).toContain("Segments 2");
+  });
 });
 
 describe("runPipeline — Step 5 timestamp cross-check (issue #13)", () => {
