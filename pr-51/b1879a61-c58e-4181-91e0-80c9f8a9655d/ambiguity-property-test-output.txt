@@ -1,0 +1,11 @@
+﻿
+ RUN  v4.1.12 C:/Users/NEW USER/.codeden/wt/shred/b1879a61
+
+ ✓ tests/ambiguity.property.test.ts > countOrderings - property: random small multigraphs (issue #41) > walk-shaped graphs: counts, timeline and divergence match an independent enumeration 262ms
+ ✓ tests/ambiguity.property.test.ts > countOrderings - property: random small multigraphs (issue #41) > arbitrary edge piles: never throws, and agrees with the enumeration whenever a trail exists 188ms
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  01:05:32
+   Duration  3.17s (transform 303ms, setup 0ms, import 389ms, tests 454ms, environment 0ms)
+
