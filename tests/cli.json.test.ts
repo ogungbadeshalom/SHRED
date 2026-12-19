@@ -206,6 +206,44 @@ describe("cli --json", () => {
     expect(res.stderr).not.toMatch(STACK_TRACE_RE);
   });
 
+  it("reports a budget_cut ambiguity honestly in JSON instead of crashing (issue #55)", () => {
+    // 54-alert loop-chain, chain edges FIRST: the deterministic walk strands
+    // every 2-loop behind a later bridge, so the default step budget cuts the
+    // search before ONE full ordering is found and countOrderings returns
+    // kind "budget_cut" (src/ambiguity.ts). The text report notes it and
+    // exits 0; --json must serialise the same honest block, not fall into
+    // the counted branch (evidence undefined -> TypeError -> exit 2).
+    const B = (i: number): bigint => BigInt(1_000_000 + i * 10_000);
+    const lines: string[] = [];
+    for (let i = 1; i <= 10; i++) lines.push(`CR ${B(i) - B(i - 1)} ${B(i)}`); // bridges
+    for (let i = 0; i <= 10; i++) {
+      for (let j = 1; j <= 2; j++) {
+        const delta = BigInt(j) * 100n;
+        lines.push(`CR ${delta} ${B(i) + delta}`); // loop up
+        lines.push(`DR ${delta} ${B(i)}`); // loop down
+      }
+    }
+    expect(lines).toHaveLength(54);
+    const input = lines.join("\n") + "\n";
+
+    // Text mode is the honest baseline: exit 0 with the note.
+    const text = run(["-"], input);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain("ambiguity check incomplete");
+
+    // JSON mode: exit 0 and the budget_cut block, exactly two fields —
+    // nothing pretended (no orderingCount, no evidence, no "counted").
+    const { status, json } = runJson(["-"], input);
+    expect(status).toBe(0);
+    const r = json as {
+      status: string;
+      timelines: Array<{ kind: string; ambiguity: Record<string, unknown> }>;
+    };
+    expect(r.status).toBe("COMPLETE");
+    expect(r.timelines[0]!.kind).toBe("trail");
+    expect(r.timelines[0]!.ambiguity).toEqual({ kind: "budget_cut", edges: 54 });
+  });
+
   it("exit 2 with a clear message when the input exceeds the line cap (no report, no stack trace)", () => {
     // 200,001 lines is a rejection (plan section 9): clear message, exit 2.
     const input = "CR 1.00 2.00\n".repeat(200_001);

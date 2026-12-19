@@ -453,8 +453,13 @@ function jsonAmbiguity(a: AmbiguityResult): Record<string, unknown> {
   if (a.kind === "skipped") return { kind: "skipped", edges: a.edges };
   if (a.kind === "budget_cut") {
     // Issue #40: no ordering to show, no count to report — name the cap.
+    // (Issue #55: before this branch existed, budget_cut fell into the
+    // counted branch below, read a.evidence.kind on undefined and crashed
+    // the --json CLI with exit 2.)
     return { kind: "budget_cut", edges: a.edges };
   }
+  // Both cap kinds returned above: `a` is narrowed to AmbiguityCounted, so
+  // TypeScript rejects any future kind that lacks these fields here.
   const o: Record<string, unknown> = {
     kind: "counted",
     ambiguous: a.ambiguous,
