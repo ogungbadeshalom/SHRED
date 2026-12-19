@@ -245,6 +245,29 @@ describe("reconstruct - circuit (all d=0)", () => {
     // Earliest (month, day) = 01-01 = alert a, then the cycle: b, then c.
     expect(ids(result)).toEqual([a.id, b.id, c.id]);
   });
+
+  it("gap filling: the free start uses (month, day), not the year (issue #62)", () => {
+    // Same rule as the circuit case above, in Step 4's free start/end choice.
+    // Surplus nodes 100 and 210. The old year-aware key ranked d's
+    // 2024-12-31 (20241231) BEFORE a's 2025-03-01 (20250301), so the walk
+    // started at 210, ran the Dec segment first and printed the Mar segment
+    // after it as PROVEN — backwards by the #16/#40 month/day rule. With
+    // the shared (month, day) key a (03-01) starts: segment 0 is a, then
+    // the gap, then d.
+    const a = edge("CR", 50n, 100n, { day: "2025-03-01" }); // 100 -> 150
+    const d = edge("CR", 40n, 210n, { day: "2024-12-31" }); // 210 -> 250
+    const r = reconstruct([a, d]);
+    expect(r.kind).toBe("segments");
+    if (r.kind !== "segments") return;
+    // Mar then Dec: non-decreasing by (month, day), so the order is proven.
+    expect(r.flags).not.toContain("ORDER_UNKNOWN");
+    // Input order [a, d] pins the assertion against the old key, whose
+    // year-aware choice started at 210 and produced segments [d], [a] with
+    // the gap pointing the other way.
+    expect(r.segments[0]!.alerts.map((x) => x.id)).toEqual([a.id]);
+    expect(r.segments[1]!.alerts.map((x) => x.id)).toEqual([d.id]);
+    expect(r.gaps[0]!.net).toBe(60n); // 150 -> 210, not 250 -> 100
+  });
 });
 
 describe("reconstruct - grouping by acct", () => {
