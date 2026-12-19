@@ -12,7 +12,7 @@ import type { NormalisedAlert } from "../src/normalise.js";
 // orderings only on some graph shapes, which unit tests with hand-picked
 // shapes can miss.
 //
-// Four properties, over random small valid multigraphs (2-8 alerts, balances
+// Five properties, over random small valid multigraphs (2-8 alerts, balances
 // from a tiny set so parallel edges and repeated loops arise):
 //   1. termination — countOrderings returns (never throws) and respects the caps;
 //   2. timeline validity — chains through balances, uses every alert exactly once;
@@ -23,6 +23,24 @@ import type { NormalisedAlert } from "../src/normalise.js";
 // orderings (the production search is iterative with an explicit stack — a
 // different shape on purpose, so a shared bug class cannot pass both). Fixed
 // seed + bounded runs keeps it deterministic and fast (plan rule 4).
+//
+// Issue #57: the ts/day evidence path (pickEvidence, findAgreeing's
+// backtracking with non-decreasing-key pruning, the Int64Keys scan keys, and
+// the proven=true fallback) originally had ZERO oracle coverage — the
+// generators built alerts without ts/day, so pickEvidence always returned
+// {kind: "none"} and 300 runs were pure no-evidence search. One more
+// property generates evidence-bearing graphs, over the same shapes and three
+// evidence modes ("ts", "day", "mixed"):
+//   5. evidence honesty — with complete ts/day evidence the reported
+//      timeline is non-decreasing by the shared key whenever an agreeing
+//      ordering exists, and proven === (an ordering agrees OR the ordering
+//      is unique-and-complete); incomplete evidence ("mixed") is ignored
+//      entirely, exactly like no evidence.
+// Day-key graphs ARE oracled: the oracle replicates circuitStartNode's
+// evidence-dependent circuit start (min (ts, line); min (month, day, line);
+// else smallest balance) with its own key math, and the day pool mixes
+// yearless "MM-DD" with year-full "YYYY-MM-DD" forms that collide on the
+// shared key — the exact #40 dates (12-31 / 2024-12-31 vs 2025-03-01).
 
 // Balance pool (kobo): tiny on purpose. With 2-4 nodes and up to 8 edges,
 // parallel edges (same before/after pair) and repeated 2-loops arise often —
@@ -99,10 +117,62 @@ function arbitraryAlerts(n: number, keys: readonly number[]): NormalisedAlert[] 
 }
 
 // ---------------------------------------------------------------------------
-// Oracle: independent recursive enumeration of ALL Eulerian orderings from
-// the same deterministic start the production code must use (the d=+1 node
-// for an open trail; the smallest balance for a circuit with no ts/day).
+// Evidence modes (issue #57): the ts/day surface below the generators.
+// Key indices 30..30+n drive the evidence — disjoint from the generators'
+// ranges (walk uses 0..n and 16..16+n; arbitrary uses 0..2n and 20..20+n).
 // ---------------------------------------------------------------------------
+
+type EvidenceMode = "none" | "ts" | "day" | "mixed";
+
+/**
+ * Day pool mixing yearless "MM-DD" and year-full "YYYY-MM-DD" forms that
+ * COLLIDE on the shared (month, day) key — 105, 301 and 1231 (the exact #40
+ * dates: "12-31"/"2024-12-31" vs "2025-03-01" must rank by month/day alone,
+ * never by year). A complete-day graph drawn from this pool exercises the
+ * shared dayKey rule with ties and form mixing in one shape.
+ */
+const DAY_POOL: readonly string[] = ["01-05", "2025-01-05", "03-01", "2025-03-01", "12-31", "2024-12-31"];
+
+/**
+ * Attach time evidence to a generated pile (returns a copy; ids unchanged).
+ *  - "ts": every alert gets a ts from a 4-value pool — ties are guaranteed
+ *    once n ≥ 5, and ties are what the scan-pointer state must survive;
+ *  - "day": every alert gets a day from DAY_POOL — complete day evidence in
+ *    mixed yearless/year-full forms;
+ *  - "mixed": ts on a random subset, alert 0 always bare (so the key is
+ *    provably incomplete and pickEvidence must ignore it entirely).
+ */
+function withEvidence(alerts: readonly NormalisedAlert[], mode: EvidenceMode, keys: readonly number[]): NormalisedAlert[] {
+  if (mode === "none") return alerts.slice();
+  return alerts.map((a, i) => {
+    const copy: NormalisedAlert = { ...a };
+    const k = keys[30 + i] ?? 0;
+    if (mode === "ts") {
+      copy.ts = (k % 4) * 1000;
+    } else if (mode === "day") {
+      copy.day = DAY_POOL[k % DAY_POOL.length] as string;
+    } else if (i > 0 && k % 2 === 0) {
+      copy.ts = (k % 4) * 1000; // partial presence: alert 0 never gets a ts
+    }
+    return copy;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Oracle: independent recursive enumeration of ALL Eulerian orderings from
+// the same deterministic start the production code must use — the d=+1 node
+// for an open trail (evidence never matters there); for a circuit, the
+// evidence-dependent circuitStartNode rule, replicated with INDEPENDENT key
+// math (split-based day key, not reconstruct.dayKey — issue #57).
+// ---------------------------------------------------------------------------
+
+/** The oracle's own day key: month*100+day from the "MM-DD" tail. Independent of dayKey(). */
+function oracleDayKey(day: string): number {
+  const tail = day.split("-").slice(-3); // "2024-12-31" -> ["2024","12","31"]; "12-31" -> ["12","31"]
+  const mm = Number.parseInt(tail.length === 3 ? tail[1]! : tail[0]!, 10);
+  const dd = Number.parseInt(tail[tail.length - 1]!, 10);
+  return mm * 100 + dd;
+}
 
 function oracleOrderings(alerts: readonly NormalisedAlert[]): number[][] {
   const out = new Map<bigint, number[]>();
@@ -130,9 +200,28 @@ function oracleOrderings(alerts: readonly NormalisedAlert[]): number[][] {
   }
   if (endpoints === 1) return []; // a +1 without a -1 (or vice versa)
   if (start === undefined) {
-    // Circuit: smallest balance node (circuitStartNode's rule with no ts/day).
-    for (const v of degree.keys()) {
-      if (start === undefined || v < start) start = v;
+    // Circuit: replicate circuitStartNode's evidence-dependent rule. Ties
+    // break by line, exactly as production does (issue #19).
+    if (alerts.length > 0 && alerts.every((a) => a.ts !== undefined)) {
+      let best = alerts[0] as NormalisedAlert;
+      for (const a of alerts) {
+        if ((a.ts as number) < (best.ts as number) || (a.ts === best.ts && a.line < best.line))
+          best = a;
+      }
+      start = best.balanceBefore;
+    } else if (alerts.length > 0 && alerts.every((a) => a.day !== undefined)) {
+      let best = alerts[0] as NormalisedAlert;
+      for (const a of alerts) {
+        const ka = oracleDayKey(a.day as string);
+        const kb = oracleDayKey(best.day as string);
+        if (ka < kb || (ka === kb && a.line < best.line)) best = a;
+      }
+      start = best.balanceBefore;
+    } else {
+      // No usable time keys: the smallest balance is the least surprising start.
+      for (const v of degree.keys()) {
+        if (start === undefined || v < start) start = v;
+      }
     }
   }
 
@@ -160,8 +249,13 @@ function sameSeq(a: readonly number[], b: readonly number[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
-/** Run countOrderings on `alerts` and cross-check every claim against the oracle. */
-function crossCheck(alerts: readonly NormalisedAlert[]): void {
+/**
+ * Run countOrderings on `alerts` and cross-check every claim against the
+ * oracle. `mode` (issue #57) says which evidence the alerts carry; the
+ * evidence assertions only apply when a trail exists — the no-trail branch
+ * reports evidence {kind: "none"} and proven=false unconditionally.
+ */
+function crossCheck(alerts: readonly NormalisedAlert[], mode: EvidenceMode = "none"): void {
   // Property 1, termination: reaching this line means it returned — never
   // threw, never hung — for every generated shape.
   const r = countOrderings(alerts);
@@ -238,6 +332,44 @@ function crossCheck(alerts: readonly NormalisedAlert[]): void {
   } else {
     expect(r.firstDivergence).toBeUndefined();
   }
+
+  // Property 5, evidence honesty (issue #57). Only meaningful where a trail
+  // exists: the no-trail early return hard-codes evidence {kind: "none"} and
+  // proven=false for every mode.
+  if (oracle.length > 0) {
+    // The evidence key per alert, computed independently of Int64Keys: ts as
+    // given; the shared (month, day) number for day forms; -Infinity for a
+    // bare alert (comparable to findAgreeing's NEGATIVE_INFINITY seed).
+    const keyOf = (a: NormalisedAlert): number =>
+      mode === "ts" && a.ts !== undefined ? a.ts
+      : mode === "day" && a.day !== undefined ? oracleDayKey(a.day)
+      : Number.NEGATIVE_INFINITY;
+    const nonDecreasing = (seq: readonly NormalisedAlert[]): boolean =>
+      seq.every((a, i) => i === 0 || keyOf(a) >= keyOf(seq[i - 1] as NormalisedAlert));
+
+    if (mode === "ts" || mode === "day") {
+      // Complete evidence is always usable on a trail-existing graph.
+      expect(r.evidence).toEqual({ kind: mode });
+      const agreeing = oracle.some((o) =>
+        nonDecreasing(o.map((i) => alerts[i] as NormalisedAlert)),
+      );
+      // proven is true exactly when an agreeing ordering exists (the
+      // findAgreeing branch) OR the ordering is unique-and-complete (the
+      // uniqueness branch fires before evidence is even consulted).
+      expect(r.proven).toBe(agreeing || (r.orderingCount === 1 && r.searchComplete));
+      if (agreeing) {
+        // The REPORTED timeline must itself agree with the evidence: a
+        // proven=true result backed by complete evidence is non-decreasing
+        // by the shared key (issue #40's invariant, now oracled).
+        expect(nonDecreasing(r.timeline)).toBe(true);
+      }
+    } else if (mode === "mixed") {
+      // Partial presence: ranks would be incomparable — ignore entirely,
+      // exactly like no evidence (pickEvidence's all-every guard).
+      expect(r.evidence).toEqual({ kind: "none" });
+      expect(r.proven).toBe(r.orderingCount === 1 && r.searchComplete);
+    }
+  }
 }
 
 describe("countOrderings - property: random small multigraphs (issue #41)", () => {
@@ -259,6 +391,31 @@ describe("countOrderings - property: random small multigraphs (issue #41)", () =
         fc.integer({ min: 2, max: 8 }),
         fc.array(fc.integer({ min: 0, max: 2 ** 31 - 1 }), { minLength: 40, maxLength: 40 }),
         (n, keys) => crossCheck(arbitraryAlerts(n, keys)),
+      ),
+      { seed: 0x41dbc7, numRuns: 150 }, // fixed seed (plan rule 4)
+    );
+  });
+
+  it("evidence-bearing graphs: ts (with ties), day (mixed year forms) and mixed presence (issue #57)", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 2, max: 8 }),
+        fc.integer({ min: 2, max: 4 }),
+        fc.constantFrom("ts", "day", "mixed"),
+        fc.array(fc.integer({ min: 0, max: 2 ** 31 - 1 }), { minLength: 40, maxLength: 40 }),
+        (n, universeSize, mode, keys) => crossCheck(withEvidence(walkAlerts(n, universeSize, keys), mode, keys), mode),
+      ),
+      { seed: 0x41dbc7, numRuns: 150 }, // fixed seed (plan rule 4)
+    );
+  });
+
+  it("evidence-bearing arbitrary piles: the evidence claims hold whenever a trail exists (issue #57)", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 2, max: 8 }),
+        fc.constantFrom("ts", "day", "mixed"),
+        fc.array(fc.integer({ min: 0, max: 2 ** 31 - 1 }), { minLength: 40, maxLength: 40 }),
+        (n, mode, keys) => crossCheck(withEvidence(arbitraryAlerts(n, keys), mode, keys), mode),
       ),
       { seed: 0x41dbc7, numRuns: 150 }, // fixed seed (plan rule 4)
     );

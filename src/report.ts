@@ -206,19 +206,33 @@ export function runPipeline(text: string, opts: PipelineOptions = {}): PipelineR
     perGroup.push(result);
     // Step 3 runs only where a single trail EXISTS: counting orderings of a
     // gappy graph is meaningless — #6's gap filling owns that path.
-    ambiguity.push(
-      result.kind === "trail"
-        ? countOrderings(group)
-        : {
-            kind: "counted",
-            timeline: [],
-            ambiguous: false,
-            orderingCount: 0,
-            searchComplete: true,
-            evidence: { kind: "none" },
-            proven: false,
-          },
-    );
+    const amb: AmbiguityResult = result.kind === "trail"
+      ? countOrderings(group)
+      : {
+          kind: "counted",
+          timeline: [],
+          ambiguous: false,
+          orderingCount: 0,
+          searchComplete: true,
+          evidence: { kind: "none" },
+          proven: false,
+        };
+    ambiguity.push(amb);
+    // Issue #56 BUG A: there is ONE ordering per trail group and both
+    // renderers (text + --json) must show it. When the ambiguity search
+    // picked an ordering by ts/day evidence (or any other choice), that is
+    // the timeline its notes describe — so it replaces reconstruct's
+    // deterministic walk here, at the source. A counted result always
+    // carries a complete valid ordering (property suite, issue #40); the
+    // empty-timeline fallbacks (not-a-trail) and budget_cut keep
+    // reconstruct's timeline.
+    if (
+      result.kind === "trail" &&
+      amb.kind === "counted" &&
+      amb.timeline.length > 0
+    ) {
+      result.timeline = amb.timeline;
+    }
     // Step 5 (issue #13): cross-check ts against the balance chain — but only
     // for a clean trail group. In a segments group a ts break lands on a gap,
     // which Step 4 already reports honestly; counting it again as a conflict
@@ -490,7 +504,20 @@ function reportAmbiguity(
     );
     return;
   }
-  if (!amb.ambiguous) return;
+  if (!amb.ambiguous) {
+    // Issue #56 BUG B: the budget cut the search AFTER one ordering was
+    // found but BEFORE exhaustion — one ordering exists (it is shown), but
+    // the count is a lower bound and uniqueness is NOT proven. The text
+    // report must say so (the --json already exposes searchComplete:false):
+    // a plain COMPLETE headline with no note would claim more than we know.
+    if (!amb.searchComplete) {
+      lines.push(
+        "  Note: the order search hit its budget after finding this one ordering — " +
+          "the count is incomplete, so more orderings could exist (not proven).",
+      );
+    }
+    return;
+  }
   const howMany = amb.searchComplete ? `${amb.orderingCount}` : `at least ${amb.orderingCount}`;
   lines.push(`  AMBIGUOUS: ${howMany} valid orderings fit this data.`);
   if (amb.firstDivergence) {
@@ -541,8 +568,13 @@ function jsonAmbiguity(a: AmbiguityResult): Record<string, unknown> {
   if (a.kind === "skipped") return { kind: "skipped", edges: a.edges };
   if (a.kind === "budget_cut") {
     // Issue #40: no ordering to show, no count to report — name the cap.
+    // (Issue #55: before this branch existed, budget_cut fell into the
+    // counted branch below, read a.evidence.kind on undefined and crashed
+    // the --json CLI with exit 2.)
     return { kind: "budget_cut", edges: a.edges };
   }
+  // Both cap kinds returned above: `a` is narrowed to AmbiguityCounted, so
+  // TypeScript rejects any future kind that lacks these fields here.
   const o: Record<string, unknown> = {
     kind: "counted",
     ambiguous: a.ambiguous,

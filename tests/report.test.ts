@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { runPipeline } from "../src/report.js";
+import { runPipeline, buildJsonReport } from "../src/report.js";
+import type { AmbiguityCounted } from "../src/ambiguity.js";
 
 // Issue #13's named cases live here (the pipeline/report level): the Step 5
 // timestamp cross-check ("timestamps conflict with the balance chain") and
@@ -115,6 +116,7 @@ describe("runPipeline — gap report shape (issue #6)", () => {
   });
 });
 
+<<<<<<< HEAD
 describe("runPipeline — Step 5 timestamp cross-check (issue #13)", () => {
   // Named case, plan section 9: "timestamps conflict with the balance chain".
   // Balance chain: 100 -> 200 -> 300 -> 150 (a1, a2, a3). The ts order is
@@ -284,5 +286,100 @@ describe("runPipeline — flag coverage guard (issue #13)", () => {
         expect(flags, `${name} must be produced by this input`).toContain(f);
       }
     }
+  });
+});
+
+describe("runPipeline — report honesty for ambiguity results (issue #56)", () => {
+  it("BUG A: displays the evidence-chosen timeline the divergence note describes", () => {
+    // up1/up2 share balances 100->600 (CR 500 each); down returns 600->100.
+    // Input order puts the LATE-ts up first, so reconstruct's deterministic
+    // walk shows [up2, down, up1] — but ts evidence picks [up1, down, up2]
+    // as amb.timeline, and the divergence note describes THAT ordering.
+    // The report must display the same ordering the note describes.
+    const text = [
+      "CR 500.00 600.00 ts=2026-11-05T10:00:00Z", // up2
+      "DR 500.00 100.00 ts=2026-11-04T10:00:00Z", // down
+      "CR 500.00 600.00 ts=2026-11-03T10:00:00Z", // up1
+    ].join("\n");
+    const { report, data } = runPipeline(text);
+    const amb = data.ambiguity[0] as AmbiguityCounted;
+    expect(amb.kind).toBe("counted");
+    expect(amb.ambiguous).toBe(true);
+    expect(amb.evidence).toEqual({ kind: "ts" });
+    expect(amb.firstDivergence).toBeDefined();
+
+    // The alert ids in the order the report displays them.
+    const rowIds = report
+      .split("\n")
+      .map((l) => /^\s+\d+\. (a\d+)\s/.exec(l)?.[1])
+      .filter((s): s is string => s !== undefined);
+    // The displayed timeline IS the ambiguity result's timeline (issue #40:
+    // the note must describe the timeline that is shown).
+    expect(rowIds).toEqual(amb.timeline.map((a) => a.id));
+    // And the divergence note's alertA is the alert at that displayed position.
+    expect(rowIds[amb.firstDivergence!.position]).toBe(amb.firstDivergence!.alertA.id);
+
+    // --json must not contradict the text report either.
+    const json = JSON.parse(
+      buildJsonReport(data, "AMBIGUOUS", [], []),
+    ) as { timelines: { alerts: { id: string }[] }[] };
+    expect(json.timelines[0]!.alerts.map((a) => a.id)).toEqual(
+      amb.timeline.map((a) => a.id),
+    );
+  });
+
+  it("displays the day-evidence-selected ordering too (proven=true via day)", () => {
+    // Same shape, day evidence instead of ts: input order up2-first, day
+    // keys pick [up1, down, up2]. The displayed rows must match the proven
+    // ordering (criterion 3: whenever proven=true via day/ts evidence).
+    const text = [
+      "CR 500.00 600.00 date=11-05", // up2 — latest day
+      "DR 500.00 100.00 date=11-04", // down
+      "CR 500.00 600.00 date=11-03", // up1 — earliest day
+    ].join("\n");
+    const { report, data } = runPipeline(text);
+    const amb = data.ambiguity[0] as AmbiguityCounted;
+    expect(amb.kind).toBe("counted");
+    expect(amb.ambiguous).toBe(true);
+    expect(amb.proven).toBe(true);
+    expect(amb.evidence).toEqual({ kind: "day" });
+    const rowIds = report
+      .split("\n")
+      .map((l) => /^\s+\d+\. (a\d+)\s/.exec(l)?.[1])
+      .filter((s): s is string => s !== undefined);
+    expect(rowIds).toEqual(amb.timeline.map((a) => a.id));
+    expect(rowIds[0]).toBe("a3"); // up1, the earliest day, is displayed first
+  });
+
+  it("BUG B: says the count is incomplete when the budget cut at one ordering", () => {
+    // Chain of K loop+bridge pairs: at balance B the loop (out and back,
+    // amount 7i) and the bridge to the next node (amount 1.00). Taking the
+    // bridge before the loop strands the loop (nothing returns to B), so
+    // exactly ONE valid ordering exists — but the DFS has no completion
+    // pruning, so it grinds through the dead alternatives until the 2M-step
+    // budget cuts: count=1, searchComplete=false, not proven. The text
+    // report must carry a note saying so (the JSON already exposes
+    // searchComplete:false); today it prints nothing and headlines COMPLETE.
+    const K = 22;
+    const lines: string[] = [];
+    for (let i = 1; i <= K; i++) {
+      const B = 100 * i; // kobo
+      const amt = 7 * i; // never 100 kobo, so no accidental duplicates
+      lines.push(`CR ${(amt / 100).toFixed(2)} ${((B + amt) / 100).toFixed(2)}`);
+      lines.push(`DR ${(amt / 100).toFixed(2)} ${(B / 100).toFixed(2)}`);
+      if (i < K) lines.push(`CR 1.00 ${((B + 100) / 100).toFixed(2)}`);
+    }
+    const { report, status, data } = runPipeline(lines.join("\n"));
+    const amb = data.ambiguity[0] as AmbiguityCounted;
+    expect(amb.kind).toBe("counted");
+    expect(amb.ambiguous).toBe(false);
+    expect(amb.orderingCount).toBe(1);
+    expect(amb.searchComplete).toBe(false); // the budget cut before exhaustion
+    expect(amb.proven).toBe(false);
+    expect(status).toBe("COMPLETE"); // one ordering exists; the honest case
+    // The text report must say the count was not completed (currently it
+    // prints nothing between the timeline and the end of the report).
+    expect(report).toContain("search");
+    expect(report).toContain("not proven");
   });
 });
