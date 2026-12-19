@@ -1,10 +1,8 @@
 # Shred
 
-Shred takes a jumbled pile of bank debit/credit alerts and rebuilds the account's history.
+Shred rebuilds a bank account's history from a jumbled pile of bank debit/credit alerts — in provable order, or honestly flagged when the data cannot prove it.
 
-Bank alerts arrive out of order, duplicated, and incomplete — but each alert prints the balance *after* it. That means every alert is a step from one balance to another, and putting the alerts in the true order is a path problem on a graph. Shred solves it: alerts in, provable (or honestly flagged) history out. Money is `bigint` kobo end to end; no floating point ever touches it.
-
-## Quick start
+## See it work
 
 ```sh
 npm ci
@@ -12,42 +10,41 @@ npm test
 npm run demo
 ```
 
-The CLI reads a file or stdin:
+`npm run demo` prints four reports — COMPLETE, GAPS, AMBIGUOUS, INVALID — from the files in `demo/`.
+
+## Use it on your alerts
+
+One alert per line: direction, amount, balance after. Feed the file to stdin:
 
 ```sh
-npx tsx src/cli.ts demo/sample-alerts.txt
-npx tsx src/cli.ts - < alerts.txt               # stdin
+npx tsx src/cli.ts - < alerts.txt
 ```
 
-Exit codes: `0` when the input was processed (the run's status — COMPLETE, GAPS, AMBIGUOUS, INVALID — is shown in the report), `1` when `--strict` is given and the status is not COMPLETE, `2` for bad usage or unreadable input. Malformed lines never stop the run — they are listed with line numbers.
-
-`--json` prints the same report machine-readable, and every money value is emitted twice as JSON strings — kobo (exact) and formatted naira — never a JSON number, so no floating point or bigint serialisation issue can touch the output:
-
-```sh
-npx tsx src/cli.ts demo/sample-alerts.txt --json
-npx tsx src/cli.ts alerts.txt --strict          # exit 1 unless COMPLETE
-```
-
-### Bank-style text alerts: the profile format
-
-Plain format is the default. For bank-style text alerts, `--profile` selects a JSON regex profile with named groups:
-
-```sh
-npx tsx src/cli.ts alerts.txt --profile profiles/examplebank.json
-npx tsx src/cli.ts alerts.txt --profile profiles/examplebank.json --year 2026
-```
-
-`profiles/examplebank.json` is the one shipped synthetic profile (a fictitious bank; no real format is encoded). It matches lines like:
+`alerts.txt`:
 
 ```
-ExampleBank: Credit NGN 25,000.00 to acct ***1234 on 03/11 by transfer. Bal NGN 61,240.50.
+DR 1500.00 35500.50
+CR 600.00 36100.50
+CR 25000.00 37000.50
 ```
 
-The profile's regex captures the direction word (`Credit`/`Debit` → `CR`/`DR`), the amount and the balance — both parsed by the exact same money rules as the plain format (commas, `NGN`/`N`/`₦` prefixes, typed rejections) — plus optional `acct`, `ref`, and a `day`/`month` date. A date without a year is never guessed: without `--year` it stays a coarse day-of-year key and the report warns (and warns again if the span could cross a year end); with `--year 2026` it resolves to a real date. Bad profile files — malformed JSON, a pattern that does not compile, missing required named groups — are typed errors that exit 2 with a clear message, never a stack trace.
+Prints:
+
+```
+Shred report
+  Alerts read: 3   Duplicates removed: 0   Dropped: 0   Status: COMPLETE
+
+  Rebuilt timeline:
+      1. a3  CR    25,000.00  12,000.50 -> 37,000.50
+      2. a1  DR     1,500.00  37,000.50 -> 35,500.50
+      3. a2  CR       600.00  35,500.50 -> 36,100.50
+```
+
+The alerts arrived shuffled; the timeline comes out in balance order.
 
 ## Before / after
 
-Input — one fortnight of a fictitious account, alerts in arrival order, meaning hidden by the shuffle (`demo/sample-alerts.txt`):
+Input — one fortnight of a fictitious account, alerts in arrival order (`demo/sample-alerts.txt`):
 
 ```
 CR 25000.00 37000.50 ts=2026-11-03T10:15:00Z
@@ -85,31 +82,28 @@ Shred report
      12. a7  DR     4,000.00  45,200.00 -> 41,200.00  (ts)
 ```
 
-Every balance is unique here, so the order is provable and the status is `COMPLETE`. When the data does not allow proof, Shred says so instead of guessing: statuses are `COMPLETE`, `GAPS`, `AMBIGUOUS` and `INVALID`, with flags like `DUPLICATES`, `POSSIBLE_DUPLICATE`, `START_UNKNOWN`, `ORDER_UNKNOWN`, `TIMESTAMP_CONFLICT`, `UNTAGGED_ACCOUNTS`. A run can carry several flags at once.
+## Reading the report
 
-Two of those flags deserve a word each. `TIMESTAMP_CONFLICT` fires when every alert carries a `ts` and the order the timestamps claim contradicts the order the balance chain proves — the report shows both orderings and picks neither. `UNTAGGED_ACCOUNTS` fires when a run mixes `acct`-tagged alerts with untagged ones: the untagged alerts are kept in their own group, but nothing in the data proves which account they really belong to, so the result is flagged rather than silently merged.
+- `COMPLETE` — every alert chains into one provable history.
+- `GAPS` — alerts are missing; the report shows each segment and the net movement across the break.
+- `AMBIGUOUS` — more than one ordering fits; the count and the first divergence are shown, nothing is guessed.
+- `INVALID` — some lines were unusable; they are listed with line numbers.
+
+Flags (`DUPLICATES`, `POSSIBLE_DUPLICATE`, `START_UNKNOWN`, `ORDER_UNKNOWN`, `TIMESTAMP_CONFLICT`, `UNTAGGED_ACCOUNTS`) ride under any headline; a run can carry several.
 
 ## How it works
 
-Each alert is derived into a directed edge — balance-before (balance-after minus the signed amount) to balance-after — in a multigraph whose nodes are balances, and rebuilding the history means finding an Eulerian trail that uses every edge exactly once. Degree checks decide whether a single trail can exist at all: at most one node with one more outgoing than incoming edge (the true start), at most one with the reverse (the true end), everything connected. When those conditions hold, Hierholzer's algorithm (iterative, so 100,000 edges do not overflow the stack) lays out the trail; a circuit that returns to its starting balance has no provable start, so Shred picks a deterministic one and flags `START_UNKNOWN`. Exact duplicates are removed first; likely duplicates are kept and flagged, never silently dropped. When no single trail exists, alerts are missing: Shred adds explicit gap edges between imbalanced nodes, cuts the finished trail at each gap, and reports every gap as a net movement (e.g. "net DR 18,300.00") rather than inventing transactions. Where more than one ordering fits, a bounded search counts the alternatives; more than one means the history is reported as `AMBIGUOUS`, with the first position where two orderings differ, not silently resolved. When every alert carries a `ts`, the timestamp order is cross-checked against the balance chain; a disagreement flags `TIMESTAMP_CONFLICT` and shows both orderings — never one silently chosen. And when a run mixes `acct`-tagged alerts with untagged ones, the untagged group is kept separate but flagged `UNTAGGED_ACCOUNTS`, because nothing in the data proves which account it belongs to.
+Each alert prints the balance after it, so every alert is an edge from one balance to another. Shred puts the alerts in a graph and looks for the trail that uses each edge exactly once. Exact duplicates are dropped first; look-alikes are kept and flagged. When alerts are missing, the break is shown as a gap with its net movement — missing transactions are never invented. When several orderings fit, they are counted and the report says so instead of guessing. Timestamps, when present, are cross-checked against the balance chain. Money is bigint kobo end to end; no floating point ever touches it.
 
-## Edge cases covered
+## Tested
 
-Every claim above has a test; `npm test` runs the whole suite (one spec file per bullet below) across:
+Every claim on this page has a test under [`tests/`](tests) — money parsing, reconstruction, gaps, CLI exit codes.
 
-- **Money parsing** — kobo/naira formats, `NGN`/`N`/`₦` prefixes, thousands commas, and rejections: negatives, 3+ decimals, `1e5`, `NaN`, overflow past 10¹⁵ kobo, stray characters (`tests/money.test.ts`).
-- **Input handling** — BOM, CRLF, tabs, blank lines, `#` comments, quoted values, empty and whitespace-only files, a 200,000-line cap with a clear message, and arbitrary fuzzed input that must never throw (`tests/parse.test.ts`, `tests/parse.property.test.ts`).
-- **Balance validation** — derived balance-before, balance of exactly zero, negative balances rejected unless `--allow-overdraft` (`tests/normalise.test.ts`).
-- **Duplicates** — exact duplicates dropped with "duplicate of aN"; possible duplicates kept and flagged with both source lines; legitimate repeats like `+500, -500, +500` never merged (`tests/dedupe.test.ts`, `tests/dedupe.property.test.ts`).
-- **Reconstruction** — shuffled input with unique balances recovers the exact original order; circuits flag `START_UNKNOWN`; interleaved accounts (`acct` tags) are separated, never merged; a 100,000-edge chain reconstructs in seconds (`tests/reconstruct.test.ts`).
-- **Gaps (issue #6)** — one, two or three alerts deleted from the middle produce segments separated by GAP lines with the net movement; consecutive deletions merge into one gap; the first or last alert deleted stays a valid shorter history (undetectable, by design); disconnected circuits are chained with gap edges and flagged; timestamps or dates, when complete, prove the segment order and pick the walk's start/end (earliest outgoing / latest incoming key), otherwise `ORDER_UNKNOWN` says the order is a best guess; dates rank by (month, day) only — a year-full date never outranks a yearless one by its year, and coarse days cannot prove across a year boundary (`tests/gaps.test.ts`, `tests/gaps.property.test.ts`).
-- **The gap report** — `Segment N (k alerts): balance X -> Y` lines alternating with `GAP: missing alerts, net CR/DR n (X -> Y)` lines, followed by the rebuilt timeline (`tests/report.test.ts`).
-- **The timestamp cross-check (issue #13)** — when every alert has a `ts`, the ts order is cross-checked against the balance chain: agreement produces no flag and the timeline is the ts order (ties chained by balance), disagreement flags `TIMESTAMP_CONFLICT` and shows both orderings with the break positions — never one silently preferred; ties between equal-ts alerts produce no false conflict; mixed ts/no-ts input skips the check (`tests/timestamp.test.ts`, `tests/report.test.ts`).
-- **The untagged-accounts flag (issue #13)** — a run mixing `acct`-tagged and untagged alerts keeps the untagged group separate and flags `UNTAGGED_ACCOUNTS` with a note; all-tagged and all-untagged runs do not flag; a coverage-guard test produces every status-set flag (`tests/report.test.ts`, `tests/cli.test.ts`).
-- **The CLI** — stdin via `-`, per-line errors with line numbers alongside good lines, exit codes 0/1/2, `--json` with all money as kobo/naira strings (bigint-safe serialisation), `--strict` exit discipline, empty stdin, the 200,001-line rejection, and no stack trace ever (`tests/cli.test.ts`, `tests/cli.json.test.ts`, `tests/cli.fuzz.test.ts`).
-- **The README itself** — every quick-start command is executed as a real subprocess and its exit code checked against this page, so documented commands cannot drift from the CLI (`tests/readme.test.ts`).
-- **Profile format** — `Credit`/`Debit` mapping via `directionWords`, amounts with commas and `₦`/`NGN` prefixes through the same money rules, optional `acct`/`ref`/`day`/`month` absent or present, malformed profile text lines listed by line number, half and out-of-range dates rejected, bad profile JSON / missing named groups / uncompilable patterns exiting 2, `--year` resolving coarse dates, year-end warnings, and the ExampleBank demo reconstructing identically to the plain demo (`tests/profile.test.ts`, `tests/parse.profile.test.ts`, `tests/cli.profile.test.ts`).
-- **Property tests** — fixed-seed fast-check: order recovery under seeded shuffles, conservation of money across deleted alerts and gaps (with ts/day evidence attached: endpoint honesty and the `ORDER_UNKNOWN` flag matching the shared key order), duplicate cleanup, and parser fuzzing (`tests/*.property.test.ts`).
+Property tests with fixed seeds check the invariants: order recovery, money conservation, never throwing on bad input.
+
+A 100,000-edge chain reconstructs in seconds; a README guard executes every command on this page as a real subprocess.
+
+`npm ci && npm test` on a fresh clone is the whole check.
 
 ## What Shred does not do
 
@@ -121,7 +115,8 @@ Every claim above has a test; `npm test` runs the whole suite (one spec file per
 - A run mixing `acct`-tagged and untagged alerts cannot prove which account the untagged alerts belong to — they stay in their own group and the result is flagged `UNTAGGED_ACCOUNTS`, not attributed.
 - `--allow-overdraft` only covers a derived negative starting balance. A printed negative balance (e.g. -100.00) is always rejected.
 - Only the plain format and one sample profile work out of the box.
+- `--allow-overdraft` only covers a derived negative starting balance. A printed negative balance (e.g. -100.00) is always rejected.
 
 ## How AI tools were used
 
-Shred was built by Claude Code agents under human direction: a person wrote the plan and reviewed each step, the agents worked test-first (tests written before each module), kept the core pure and deterministic, and added property-based tests with fixed seeds to verify the invariants — order recovery, money conservation, and never throwing on bad input.
+Shred was built by Claude Code agents under human direction. A person wrote the plan and reviewed each step; the agents worked test-first, keeping the core pure and deterministic. Property tests with fixed seeds verify the invariants: order recovery, money conservation, and never throwing on bad input.
