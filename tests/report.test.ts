@@ -109,6 +109,31 @@ describe("runPipeline — gap report shape (issue #6)", () => {
     expect(report).toContain("GAP: missing alerts, net CR 200.00 (900.00 -> 1,100.00)");
   });
 
+  it("numbers displayed segments consecutively when empty segments are skipped (issue #64)", () => {
+    // A proper trail (100 -> 200) plus a balanced circuit (500 -> 600 -> 500):
+    // two components, so fillGaps chains them with opposed dummy edges and the
+    // walk opens on a dummy edge — an EMPTY leading segment. The header counts
+    // real segments (2), and the listing must number the displayed ones 1..2;
+    // numbering by array index printed "Segment 2" then "Segment 3" with no
+    // Segment 1 anywhere.
+    const { report, status } = runPipeline(
+      [
+        "CR 100.00 200.00",
+        "CR 100.00 600.00",
+        "DR 100.00 500.00",
+      ].join("\n"),
+    );
+    expect(status).toBe("GAPS");
+    expect(report).toContain("Segments (2 segments):");
+    expect(report).toContain("GAP: missing alerts, net CR 400.00 (100.00 -> 500.00)");
+    expect(report).toContain("Segment 1 (2 alerts): balance 500.00 -> 500.00");
+    expect(report).toContain("GAP: missing alerts, net DR 400.00 (500.00 -> 100.00)");
+    expect(report).toContain("Segment 2 (1 alert): balance 100.00 -> 200.00");
+    // Numbering stays consecutive: a skipped-in-display empty segment must
+    // not leave a hole in the Segment numbers.
+    expect(report).not.toContain("Segment 3");
+  });
+
   it("keeps GAPS out of a clean run's report", () => {
     const { report } = runPipeline("CR 100.00 200.00\nDR 50.00 150.00\n");
     expect(report).toContain("Status: COMPLETE");

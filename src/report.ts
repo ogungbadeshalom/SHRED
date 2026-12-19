@@ -357,6 +357,12 @@ function composeReport(data: PipelineData, warnings: readonly string[]): string 
       const head = multi ? `Segments ${i + 1}` : "Segments";
       const realCount = g.segments.filter((s) => s.alerts.length > 0).length;
       lines.push(`  ${head} (${realCount} segment${realCount === 1 ? "" : "s"}):`);
+      // Empty segments (issue #64) are skipped in the listing, so displayed
+      // segments get their own counter: the numbers stay consecutive
+      // 1..realCount and match the header. The gap index stays the array
+      // index — gaps[i] sits between segments[i] and segments[i+1] whether or
+      // not either is empty.
+      let segNo = 0;
       g.segments.forEach((seg, si) => {
         if (si > 0) {
           const gap = g.gaps[si - 1] as { from: bigint; to: bigint; net: bigint };
@@ -365,10 +371,11 @@ function composeReport(data: PipelineData, warnings: readonly string[]): string 
           );
         }
         if (seg.alerts.length > 0) {
+          segNo += 1;
           const first = seg.alerts[0] as NormalisedAlert;
           const last = seg.alerts[seg.alerts.length - 1] as NormalisedAlert;
           lines.push(
-            `  Segment ${si + 1} (${seg.alerts.length} alert${seg.alerts.length === 1 ? "" : "s"}): balance ${formatNaira(first.balanceBefore)} -> ${formatNaira(last.balanceAfter)}`,
+            `  Segment ${segNo} (${seg.alerts.length} alert${seg.alerts.length === 1 ? "" : "s"}): balance ${formatNaira(first.balanceBefore)} -> ${formatNaira(last.balanceAfter)}`,
           );
         }
       });
