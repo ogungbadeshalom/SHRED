@@ -19,7 +19,14 @@ npx tsx src/cli.ts demo/sample-alerts.txt
 npx tsx src/cli.ts - < alerts.txt               # stdin
 ```
 
-Exit codes: `0` when the input was processed (the run's status — COMPLETE, GAPS, AMBIGUOUS, INVALID — is shown in the report), `2` for bad usage or unreadable input. Malformed lines never stop the run — they are listed with line numbers. Planned (backlog #7): `--strict` to exit `1` unless COMPLETE, and `--json` machine-readable output — not available yet.
+Exit codes: `0` when the input was processed (the run's status — COMPLETE, GAPS, AMBIGUOUS, INVALID — is shown in the report), `1` when `--strict` is given and the status is not COMPLETE, `2` for bad usage or unreadable input. Malformed lines never stop the run — they are listed with line numbers.
+
+`--json` prints the same report machine-readable, and every money value is emitted twice as JSON strings — kobo (exact) and formatted naira — never a JSON number, so no floating point or bigint serialisation issue can touch the output:
+
+```sh
+npx tsx src/cli.ts demo/sample-alerts.txt --json
+npx tsx src/cli.ts alerts.txt --strict          # exit 1 unless COMPLETE
+```
 
 ### Bank-style text alerts: the profile format
 
@@ -93,7 +100,7 @@ Every claim above has a test; `npm test` runs the whole suite (one spec file per
 - **Balance validation** — derived balance-before, balance of exactly zero, negative balances rejected unless `--allow-overdraft` (`tests/normalise.test.ts`).
 - **Duplicates** — exact duplicates dropped with "duplicate of aN"; possible duplicates kept and flagged with both source lines; legitimate repeats like `+500, -500, +500` never merged (`tests/dedupe.test.ts`, `tests/dedupe.property.test.ts`).
 - **Reconstruction** — shuffled input with unique balances recovers the exact original order; circuits flag `START_UNKNOWN`; interleaved accounts (`acct` tags) are separated, never merged; a 100,000-edge chain reconstructs in seconds (`tests/reconstruct.test.ts`).
-- **The CLI** — stdin via `-`, per-line errors with line numbers alongside good lines, exit codes 0/1/2, and no stack trace ever (`tests/cli.test.ts`).
+- **The CLI** — stdin via `-`, per-line errors with line numbers alongside good lines, exit codes 0/1/2, `--json` with all money as kobo/naira strings (bigint-safe serialisation), `--strict` exit discipline, empty stdin, the 200,001-line rejection, and no stack trace ever (`tests/cli.test.ts`, `tests/cli.json.test.ts`, `tests/cli.fuzz.test.ts`).
 - **The README itself** — every quick-start command is executed as a real subprocess and its exit code checked against this page, so documented commands cannot drift from the CLI (`tests/readme.test.ts`).
 - **Profile format** — `Credit`/`Debit` mapping via `directionWords`, amounts with commas and `₦`/`NGN` prefixes through the same money rules, optional `acct`/`ref`/`day`/`month` absent or present, malformed profile text lines listed by line number, half and out-of-range dates rejected, bad profile JSON / missing named groups / uncompilable patterns exiting 2, `--year` resolving coarse dates, year-end warnings, and the ExampleBank demo reconstructing identically to the plain demo (`tests/profile.test.ts`, `tests/parse.profile.test.ts`, `tests/cli.profile.test.ts`).
 - **Property tests** — fixed-seed fast-check: order recovery under seeded shuffles, conservation of money across deleted alerts and gaps, duplicate cleanup, and parser fuzzing (`tests/*.property.test.ts`).
@@ -106,7 +113,6 @@ Every claim above has a test; `npm test` runs the whole suite (one spec file per
 - Fees or auto-save moves that skip alerts appear as gaps.
 - Without timestamps or refs, ambiguous histories are reported, not resolved, and segment order after a gap is a flagged guess.
 - Only the plain format and one sample profile work out of the box.
-- No `--json` or `--strict` flags yet — they are planned (backlog #7) and will be documented here when they land.
 
 ## How AI tools were used
 

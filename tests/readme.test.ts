@@ -49,6 +49,10 @@ const EXPECTED: ReadonlyArray<{ match: RegExp; status: number }> = [
   // Profile-format commands (## Quick start → "Bank-style text alerts").
   // #36 × #32 merge: both verified exit 0 on the ExampleBank sample.
   { match: /--profile/, status: 0 },
+  // --json/--strict on the demo file (issue #7): the demo is COMPLETE, so
+  // --json prints a report (exit 0) and --strict exits 0 too.
+  { match: /--json/, status: 0 },
+  { match: /--strict/, status: 0 },
 ];
 
 // A V8 stack trace has lines like "    at foo (file.ts:1:2)".

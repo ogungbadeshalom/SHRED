@@ -1,0 +1,284 @@
+// CLI tests for --json and --strict (issue #7, plan section 8).
+//
+// --json prints the same report machine-readable. ALL money is emitted as
+// JSON strings — kobo plus a formatted naira string — because bigint cannot
+// survive JSON.stringify (plan rule 3); a named test pins that.
+// --strict changes the exit code only: 1 unless the final status is
+// COMPLETE, 0 otherwise. Exit codes otherwise: 0 any status, 2 bad usage or
+// unreadable input. Per-line parse errors never stop the run in either mode.
+import { describe, it, expect, vi } from "vitest";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+// Subprocess tests (tsx cold start ~1-2s per spawn; see cli.test.ts).
+vi.setConfig({ testTimeout: 30_000 });
+
+const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+const DEMO = fileURLToPath(new URL("../demo/sample-alerts.txt", import.meta.url));
+
+// A V8 stack trace has lines like "    at foo (file.ts:1:2)".
+const STACK_TRACE_RE = /^\s+at .*/m;
+
+function run(args: string[], stdin?: string): {
+  status: number;
+  stdout: string;
+  stderr: string;
+} {
+  const res = spawnSync(process.execPath, ["--import", "tsx", CLI, ...args], {
+    encoding: "utf8",
+    input: stdin,
+    timeout: 60_000,
+    windowsHide: true,
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  return {
+    status: res.status ?? -1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+}
+
+/** Run the CLI with --json and return the parsed report object. */
+function runJson(args: string[], stdin?: string): {
+  status: number;
+  stderr: string;
+  json: unknown;
+} {
+  const res = run(["--json", ...args], stdin);
+  let json: unknown;
+  expect(() => {
+    json = JSON.parse(res.stdout);
+  }, `stdout is not valid JSON (exit ${res.status}): ${res.stdout.slice(0, 400)}`).not.toThrow();
+  return { status: res.status, stderr: res.stderr, json: json! };
+}
+
+/** A money object must carry kobo and naira as JSON strings. */
+type Money = { kobo: string; naira: string };
+
+function expectMoney(m: unknown, what: string): void {
+  expect(m, what).toBeTypeOf("object");
+  const o = m as Record<string, unknown>;
+  expect(o.kobo, `${what}.kobo must be a JSON string, not a number`).toBeTypeOf("string");
+  // Minus is allowed: with --allow-overdraft a derived balanceBefore can be
+  // negative, and it must still be a plain string, never a float.
+  expect(o.kobo as string, `${what}.kobo must be an integer kobo string`).toMatch(/^-?\d+$/);
+  expect(o.naira, `${what}.naira must be a formatted naira string`).toBeTypeOf("string");
+  expect(o.naira as string, `${what}.naira must have two decimals`).toMatch(/^-?\d[\d,]*\.\d{2}$/);
+}
+
+describe("cli --json", () => {
+  it("prints a parseable JSON report for the demo file and exits 0", () => {
+    const { status, stderr, json } = runJson([DEMO]);
+    expect(status).toBe(0);
+    expect(stderr).toBe("");
+    const r = json as Record<string, unknown>;
+    expect(r.status).toBe("COMPLETE");
+    expect(r.alertsRead).toBe(12);
+    expect(r.dropped).toBe(0);
+    expect(r.duplicatesRemoved).toBe(0);
+    expect(Array.isArray(r.timelines)).toBe(true);
+  });
+
+  it("emits ALL money as kobo strings plus formatted naira strings (bigint-safe, never a serialisation failure)", () => {
+    // 25,000.00 naira = 2,500,000 kobo; balanceAfter 61,240.50; derived
+    // balanceBefore 36,240.50 — all three must be string kobo + naira.
+    const { status, json } = runJson(["-"], "CR 25000.00 61240.50\n");
+    expect(status).toBe(0);
+    const r = json as {
+      timelines: Array<{ kind: string; alerts: Array<Record<string, unknown>> }>;
+    };
+    expect(r.timelines).toHaveLength(1);
+    const a = r.timelines[0]!.alerts[0] as Record<string, unknown>;
+    expect(a.id).toBe("a1");
+    expect(a.direction).toBe("CR");
+    expectMoney(a.amount, "amount");
+    expectMoney(a.balanceBefore, "balanceBefore");
+    expectMoney(a.balanceAfter, "balanceAfter");
+    expect((a.amount as Money).kobo).toBe("2500000");
+    expect((a.amount as Money).naira).toBe("25,000.00");
+    expect((a.balanceAfter as Money).naira).toBe("61,240.50");
+    expect((a.balanceBefore as Money).naira).toBe("36,240.50");
+    // The CLI already serialised this successfully (JSON.parse above); the
+    // kobo-as-string shape is what makes that possible with bigint money.
+  });
+
+  it("lists parse problems with line numbers and still processes good lines", () => {
+    const { status, json } = runJson(["-"], "CR 1.00 2.00\nXX 1.00 2.00\nCR 1.00 3.00\n");
+    expect(status).toBe(0); // per-line problems never stop the run
+    const r = json as {
+      status: string;
+      alertsRead: number;
+      parseProblems: Array<Record<string, unknown>>;
+      timelines: Array<{ alerts: Array<{ id: string }> }>;
+    };
+    expect(r.parseProblems).toHaveLength(1);
+    expect(r.parseProblems[0]!.line).toBe(2);
+    expect(r.alertsRead).toBe(2);
+    expect(r.timelines[0]!.alerts.map((a) => a.id)).toEqual(["a1", "a2"]);
+  });
+
+  it("reports the same data as the text report (equivalence)", () => {
+    const text = run([DEMO]);
+    const { json } = runJson([DEMO]);
+    const r = json as {
+      status: string;
+      flags: string[];
+      alertsRead: number;
+      dropped: number;
+      duplicatesRemoved: number;
+      timelines: Array<{ kind: string; alerts: Array<Record<string, unknown>> }>;
+    };
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain(`Alerts read: ${r.alertsRead}`);
+    expect(text.stdout).toContain(`Status: ${r.status}`);
+    // Timeline rows in the same order with the same ids/directions/amounts.
+    const rows = text.stdout
+      .split("\n")
+      .filter((l) => /^\s+\d+\.\s+a\d+\s+[CRD]{2}\s/.test(l))
+      .map((l) => l.trim());
+    expect(rows.length).toBeGreaterThan(0);
+    const jsonRows = r.timelines[0]!.alerts.map(
+      (a) =>
+        `${a.id}  ${a.direction}  ${(a.amount as Money).naira}  ${(a.balanceBefore as Money).naira} -> ${(a.balanceAfter as Money).naira}`,
+    );
+    expect(rows.length).toBe(jsonRows.length);
+    for (let i = 0; i < rows.length; i++) {
+      // The text row has the same id, direction and money figures (its
+      // trailing (ts)/(day ...) marker is not part of the JSON row).
+      expect(rows[i]!).toContain(jsonRows[i]!.split("  ")[0]!);
+      expect(rows[i]!).toContain((r.timelines[0]!.alerts[i]!.amount as Money).naira);
+    }
+  });
+
+  it("keeps stderr clean and never prints a stack trace for garbage input", () => {
+    const res = run(["--json", "-"], "total garbage\n%%% CR CR\n");
+    expect(res.status).toBe(0);
+    expect(res.stderr).toBe("");
+    const r = JSON.parse(res.stdout) as { status: string; parseProblems: unknown[] };
+    expect(r.status).toBe("INVALID");
+    expect(r.parseProblems.length).toBeGreaterThan(0);
+    expect(res.stderr).not.toMatch(STACK_TRACE_RE);
+  });
+
+  it("reports duplicates with lines in JSON", () => {
+    const { status, json } = runJson(["-"], "CR 100.00 200.00 ref=R1\nCR 100.00 200.00 ref=R1\n");
+    expect(status).toBe(0);
+    const r = json as {
+      status: string;
+      flags: string[];
+      duplicatesRemoved: number;
+      duplicates: {
+        removed: Array<Record<string, unknown>>;
+        possible: unknown[];
+      };
+    };
+    expect(r.status).toBe("COMPLETE");
+    expect(r.flags).toContain("DUPLICATES");
+    expect(r.duplicatesRemoved).toBe(1);
+    expect(r.duplicates.removed[0]!.id).toBe("a2");
+    expect(r.duplicates.removed[0]!.line).toBe(2);
+    expect(r.duplicates.removed[0]!.duplicateOf).toBe("a1");
+    expect(r.duplicates.removed[0]!.duplicateOfLine).toBe(1);
+  });
+
+  it("handles empty stdin: exit 0, COMPLETE, no timelines", () => {
+    const { status, json } = runJson(["-"], "");
+    expect(status).toBe(0);
+    const r = json as { status: string; alertsRead: number; timelines: unknown[] };
+    expect(r.status).toBe("COMPLETE");
+    expect(r.alertsRead).toBe(0);
+    expect(r.timelines).toHaveLength(0);
+  });
+
+  it("exit 2 with stderr message and NO stdout JSON on bad usage", () => {
+    const res = run(["--json", "--bogus", DEMO]);
+    expect(res.status).toBe(2);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain("unknown option");
+    expect(res.stderr).not.toMatch(STACK_TRACE_RE);
+  });
+
+  it("exit 2 with stderr message and NO stdout JSON on unreadable input", () => {
+    const res = run(["--json", "no-such-file-xyz.txt"]);
+    expect(res.status).toBe(2);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain("cannot read");
+    expect(res.stderr).not.toMatch(STACK_TRACE_RE);
+  });
+
+  it("exit 2 with a clear message when the input exceeds the line cap (no report, no stack trace)", () => {
+    // 200,001 lines is a rejection (plan section 9): clear message, exit 2.
+    const input = "CR 1.00 2.00\n".repeat(200_001);
+    const res = run(["-"], input);
+    expect(res.status).toBe(2);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain("200,001");
+    expect(res.stderr).toContain("cap");
+    expect(res.stderr).not.toMatch(STACK_TRACE_RE);
+    const asJson = run(["--json", "-"], input);
+    expect(asJson.status).toBe(2);
+    expect(asJson.stdout).toBe("");
+    expect(asJson.stderr).toContain("cap");
+  });
+});
+
+describe("cli --strict", () => {
+  it("exits 0 under --strict when the status is COMPLETE", () => {
+    const { status, stdout, stderr } = run(["--strict", DEMO]);
+    expect(status).toBe(0);
+    expect(stderr).toBe("");
+    expect(stdout).toContain("Status: COMPLETE");
+  });
+
+  it("exits 0 under --strict even with the DUPLICATES flag (status is still COMPLETE)", () => {
+    const { status } = run(
+      ["--strict", "-"],
+      "CR 100.00 200.00 ref=R1\nCR 100.00 200.00 ref=R1\n",
+    );
+    expect(status).toBe(0);
+  });
+
+  it("exits 1 under --strict on GAPS input; 0 without --strict", () => {
+    const input = "CR 10.00 100.50 acct=1111\nCR 10.00 120.50 acct=1111\n";
+    const strict = run(["--strict", "-"], input);
+    expect(strict.status).toBe(1);
+    expect(strict.stdout).toContain("Status: GAPS");
+    const lenient = run(["-"], input);
+    expect(lenient.status).toBe(0);
+  });
+
+  it("exits 1 under --strict on AMBIGUOUS input", () => {
+    const input = [
+      "CR 500.00 600.00 ref=UP1",
+      "DR 500.00 100.00 ref=DOWN",
+      "CR 500.00 600.00 ref=UP2",
+      "",
+    ].join("\n");
+    const { status, stdout } = run(["--strict", "-"], input);
+    expect(status).toBe(1);
+    expect(stdout).toContain("Status: AMBIGUOUS");
+  });
+
+  it("exits 1 under --strict when alerts were dropped (INVALID)", () => {
+    const { status, stdout } = run(["--strict", "-"], "garbage one\nCR 1.00 2.00\n");
+    expect(status).toBe(1);
+    expect(stdout).toContain("Status: INVALID");
+  });
+
+  it("exits 1 under --strict --json while stdout stays valid JSON", () => {
+    const input = "CR 10.00 100.50 acct=1111\nCR 10.00 120.50 acct=1111\n";
+    const { status, json } = runJson(["--strict", "-"], input);
+    expect(status).toBe(1);
+    expect((json as Record<string, unknown>).status).toBe("GAPS");
+  });
+
+  it("empty stdin under --strict is COMPLETE, so exit 0", () => {
+    const { status } = run(["--strict", "-"], "");
+    expect(status).toBe(0);
+  });
+
+  it("exit 2 still wins under --strict for bad usage and unreadable input", () => {
+    expect(run(["--strict", "--bogus"]).status).toBe(2);
+    expect(run(["--strict", "no-such-file-xyz.txt"]).status).toBe(2);
+  });
+});
