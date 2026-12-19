@@ -190,6 +190,60 @@ describe("cli --json", () => {
     expect(r.timelines).toHaveLength(0);
   });
 
+  it("carries the Step 5 tsConflict block (ids + breaks) when the ts order contradicts the chain (issue #13)", () => {
+    const input =
+      "CR 100.00 200.00 ts=2026-11-03T12:00:00Z\nCR 100.00 300.00 ts=2026-11-03T13:00:00Z\nDR 150.00 150.00 ts=2026-11-03T11:00:00Z\n";
+    const { status, json } = runJson(["-"], input);
+    expect(status).toBe(0);
+    const r = json as {
+      status: string;
+      flags: string[];
+      timelines: Array<{
+        kind: string;
+        alerts: Array<{ id: string }>;
+        tsConflict?: {
+          balanceOrder: string[];
+          tsOrder: string[];
+          breaks: number[];
+          strictBreaks: number[];
+        };
+      }>;
+    };
+    expect(r.status).toBe("COMPLETE");
+    expect(r.flags).toContain("TIMESTAMP_CONFLICT");
+    expect(r.timelines).toHaveLength(1);
+    const c = r.timelines[0]!.tsConflict;
+    expect(c).toBeDefined();
+    // Balance chain: a1, a2, a3. Ts order: a3 (11:00) first.
+    expect(c!.balanceOrder).toEqual(["a1", "a2", "a3"]);
+    expect(c!.tsOrder).toEqual(["a3", "a1", "a2"]);
+    expect(c!.breaks).toEqual([0]);
+    expect(c!.strictBreaks).toEqual([0]);
+  });
+
+  it("omits tsConflict when the ts order agrees with the chain (issue #13)", () => {
+    const input =
+      "CR 100.00 200.00 ts=2026-11-03T10:00:00Z\nDR 40.00 160.00 ts=2026-11-03T11:00:00Z\n";
+    const { status, json } = runJson(["-"], input);
+    expect(status).toBe(0);
+    const r = json as {
+      flags: string[];
+      timelines: Array<{ tsConflict?: unknown }>;
+    };
+    expect(r.flags).not.toContain("TIMESTAMP_CONFLICT");
+    expect(r.timelines[0]!.tsConflict).toBeUndefined();
+  });
+
+  it("flags UNTAGGED_ACCOUNTS when tagged and untagged alerts share one run (issue #13)", () => {
+    const { status, json } = runJson(["-"], "CR 100.00 200.00 acct=1111\nCR 50.00 250.00\n");
+    expect(status).toBe(0);
+    const r = json as { status: string; flags: string[]; timelines: unknown[] };
+    expect(r.status).toBe("COMPLETE");
+    expect(r.flags).toContain("UNTAGGED_ACCOUNTS");
+    // Still two separate timelines — flagged, never merged.
+    expect(r.timelines).toHaveLength(2);
+  });
+
   it("exit 2 with stderr message and NO stdout JSON on bad usage", () => {
     const res = run(["--json", "--bogus", DEMO]);
     expect(res.status).toBe(2);
