@@ -83,13 +83,21 @@ export type PipelineData = {
 function computeStatus(data: PipelineData): { status: ReportStatus; flags: string[] } {
   const dropped = data.normaliseProblems.length + data.parseProblems.length;
   const flags: string[] = [];
-  if (data.dedupe.removed.length > 0) flags.push("DUPLICATES");
-  if (data.dedupe.possible.length > 0) flags.push("POSSIBLE_DUPLICATE");
+  // One flag per name: two groups each raising ORDER_UNKNOWN say the same
+  // thing once (issue #66) — the status line lists the flag SET, not a count.
+  const seen = new Set<string>();
+  const push = (f: string): void => {
+    if (seen.has(f)) return;
+    seen.add(f);
+    flags.push(f);
+  };
+  if (data.dedupe.removed.length > 0) push("DUPLICATES");
+  if (data.dedupe.possible.length > 0) push("POSSIBLE_DUPLICATE");
   // Every reconstruction flag from every group is shown (a run can carry
   // several at once); ORDER_UNKNOWN etc. ride under any headline.
   for (const g of data.perGroup) {
     if (g.kind === "no_trail") continue;
-    for (const f of g.flags) flags.push(f);
+    for (const f of g.flags) push(f);
   }
   // Step 5 (issue #13): a strict break — a ts-claimed step the chain cannot
   // explain — is TIMESTAMP_CONFLICT. Shown, never hidden or silently
@@ -98,10 +106,10 @@ function computeStatus(data: PipelineData): { status: ReportStatus; flags: strin
   const anyConflict = data.tsChecks.some(
     (c) => c !== undefined && c.kind === "checked" && c.strictBreaks.length > 0,
   );
-  if (anyConflict) flags.push("TIMESTAMP_CONFLICT");
+  if (anyConflict) push("TIMESTAMP_CONFLICT");
   // Issue #13: tagged and untagged alerts in one run — the untagged group's
   // account identity is a guess, so flag it rather than silently merge.
-  if (data.untaggedGroupIndex !== undefined) flags.push("UNTAGGED_ACCOUNTS");
+  if (data.untaggedGroupIndex !== undefined) push("UNTAGGED_ACCOUNTS");
   const anyAmbiguous = data.ambiguity.some((a) => a.kind === "counted" && a.ambiguous);
   const status: ReportStatus = dropped > 0
     ? "INVALID"
