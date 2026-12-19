@@ -299,6 +299,50 @@ describe("gap filling - ts/day evidence proves segment order", () => {
     expect(r.flags).not.toContain("ORDER_UNKNOWN");
   });
 
+  it("compares mixed yearless/year-full day forms by (month, day), never by year (issue #40 rule, issue #65)", () => {
+    // True order r0 < r2 < r4 by (month, day): 01-05, 06-15, 12-31. The
+    // middle alert carries a year-full form: a year-sensitive key would rank
+    // 20250615 above the yearless 1231 and wrongly flag the proven order.
+    const a = edge("CR", 50n, 100n, { day: "01-05" }); // 100 -> 150
+    const d = edge("CR", 40n, 210n, { day: "2025-06-15" }); // 210 -> 250
+    const e = edge("CR", 60n, 250n, { day: "12-31" }); // 250 -> 310
+    const r = expectSegments(reconstruct([e, a, d]));
+    expect(r.flags).not.toContain("ORDER_UNKNOWN");
+    // Rebuilt order is the (month, day)-non-decreasing one.
+    expect(alertsOf(r).map((x) => x.day)).toEqual(["01-05", "2025-06-15", "12-31"]);
+  });
+
+  it("a year-end year-full trail stays ORDER_UNKNOWN: coarse days cannot prove across a year boundary", () => {
+    // 2024-12-31 then 2025-01-05: chronologically increasing, but the shared
+    // day key is (month, day) only — 1231 > 0105 reads as decreasing, so the
+    // order is NOT provable. This is the documented coarse-day limitation
+    // (README: dates are day-of-year coarse; report warns about year spans).
+    const a = edge("CR", 50n, 100n, { day: "2024-12-31" }); // 100 -> 150
+    const d = edge("CR", 40n, 210n, { day: "2025-01-05" }); // 210 -> 250
+    const e = edge("CR", 60n, 250n, { day: "2025-12-31" }); // 250 -> 310
+    const r = expectSegments(reconstruct([e, a, d]));
+    expect(r.flags).toContain("ORDER_UNKNOWN");
+  });
+
+  it("picks the free start by earliest outgoing ts, not smallest balance (issue #65)", () => {
+    // Two disconnected chains -> two surplus nodes (400 and 100) and two
+    // deficit nodes (500 and 200). The earliest ts fires from 400, so the
+    // evidence-driven start is 400 even though 100 is the smaller balance;
+    // the chain runs 400->450->500, GAP 500->100, 100->150->200.
+    const c1 = edge("CR", 50n, 400n, { ts: 1000 }); // 400 -> 450
+    const c2 = edge("CR", 50n, 450n, { ts: 1500 }); // 450 -> 500
+    const a1 = edge("CR", 50n, 100n, { ts: 2000 }); // 100 -> 150
+    const a2 = edge("CR", 50n, 150n, { ts: 2500 }); // 150 -> 200
+    const r = expectSegments(reconstruct([a1, c2, a2, c1]));
+    expect(r.gaps).toHaveLength(1);
+    expect(r.gaps[0]).toEqual({ from: 500n, to: 100n, net: -400n });
+    // The walk starts at the earliest-ts surplus node and ends at the
+    // latest-ts deficit node; the rebuilt order agrees with ts throughout.
+    expect(r.flags).not.toContain("ORDER_UNKNOWN");
+    expect(r.segments[0]!.alerts.map((x) => x.id)).toEqual([c1.id, c2.id]);
+    expect(r.segments[1]!.alerts.map((x) => x.id)).toEqual([a1.id, a2.id]);
+  });
+
   it("flags ORDER_UNKNOWN when the chained segment order runs backwards by (month, day) (issue #62)", () => {
     // Two balanced circuits, chained smallest-balance first. The circuit at
     // 100 is dated late in the year, the one at 500 early — the balance

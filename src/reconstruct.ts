@@ -447,8 +447,9 @@ function evidenceEnd(
  * the #16/#40 rule): "12-31" and "2024-12-31" are the same key, so mixed
  * date forms rank chronologically by (month, day) and a year-full date never
  * outranks a yearless one through its year (20241231 vs 1231 read a Dec
- * circuit as "earlier" than a Jan one). Invalid shapes yield NaN (callers
- * check for it).
+ * circuit as "earlier" than a Jan one). One day rule for the whole pipeline
+ * (issue #65): property-verified for the gap-filling path in
+ * tests/gaps.property.test.ts. Invalid shapes yield NaN (callers check).
  */
 function dayKeyNum(day: string): number {
   const k = dayKey(day);
