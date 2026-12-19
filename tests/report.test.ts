@@ -116,7 +116,6 @@ describe("runPipeline — gap report shape (issue #6)", () => {
   });
 });
 
-<<<<<<< HEAD
 describe("runPipeline — Step 5 timestamp cross-check (issue #13)", () => {
   // Named case, plan section 9: "timestamps conflict with the balance chain".
   // Balance chain: 100 -> 200 -> 300 -> 150 (a1, a2, a3). The ts order is
