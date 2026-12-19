@@ -281,6 +281,25 @@ describe("cli - ambiguity reporting (issue #12)", () => {
     expect(stdout).toMatch(/6,001 alert|skipped|too many alerts?/is);
   }, 120_000);
 
+  it("flushes piped output past 64 KiB — the last line survives (process.exit truncation)", () => {
+    // process.exit() used to fire before stdout drained: when stdout is a
+    // real pipe, output past the 64 KiB pipe buffer was truncated. The
+    // 6,001-line chain prints ~330 KB; the LAST line of the report (the
+    // "ambiguity check skipped" note) is exactly what used to vanish, so it
+    // is the assertion. spawnSync pipes stdout, so this is a real pipe.
+    const lines: string[] = [];
+    for (let i = 0; i <= 6_000; i++) {
+      lines.push(`CR 1.00 ${(i + 2).toFixed(2)}`);
+    }
+    const { status, stdout } = run(["-"], lines.join("\n") + "\n");
+    expect(status).toBe(0);
+    // NOT truncated to the pipe buffer: the full report came through.
+    expect(Buffer.byteLength(stdout, "utf8")).toBeGreaterThan(65_536);
+    expect(stdout.trimEnd().split("\n").at(-1)).toBe(
+      "  Note: ambiguity check skipped — too many alerts (6,001 > 5,000); order not counted.",
+    );
+  }, 120_000);
+
   it("reconstructs 100,000 edges in seconds and skips counting above the cap", () => {
     // Acceptance criterion: a 100,000-edge input must not degrade to
     // minutes. The chain is unique, so reconstruction is O(E); counting is
