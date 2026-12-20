@@ -1,12 +1,12 @@
 # Shred
 
+Discipline: Precision (Code Olympics Winter 2026), solo entry.
+
 Shred rebuilds a bank account's history from a jumbled pile of bank debit/credit alerts — in provable order, or honestly flagged when the data cannot prove it.
 
 ## Demo
 
-![Shred demo](assets/demo.mp4)
-
-*Direct link:* [demo on AwesomeScreenshot](https://www.awesomescreenshot.com/video/59325423?key=8eb2d9cf3b78e0431251b647a1526a35)
+https://www.awesomescreenshot.com/video/59325423?key=8eb2d9cf3b78e0431251b647a1526a35
 
 ## See it work
 
@@ -108,6 +108,22 @@ Every claim on this page has a test under [`tests/`](tests) — money parsing, r
 Property tests with fixed seeds check the invariants: order recovery, money conservation, never throwing on bad input.
 
 A 100,000-edge chain reconstructs in seconds; a README guard executes every command on this page as a real subprocess.
+
+Edge cases covered by real tests:
+
+- Empty and whitespace-only files parse to an empty result (`tests/parse.test.ts`).
+- UTF-8 BOM and CRLF line endings are handled (`tests/parse.test.ts`, `tests/parse.profile.test.ts`).
+- Binary garbage and arbitrary fuzzed input never throw (`tests/parse.property.test.ts`, `tests/cli.fuzz.test.ts`).
+- Negative, zero, `1e5`, `NaN`, and huge amounts are rejected by money parsing (`tests/money.test.ts`).
+- A 200,001-line input hits the line cap and is rejected cleanly (`tests/parse.test.ts`, `tests/cli.fuzz.test.ts`).
+- Exact duplicates are dropped; possible duplicates are kept and flagged (`tests/dedupe.test.ts`, `tests/cli.test.ts`).
+- Legitimate repeats (`+500`, `−500`, `+500`) are never merged (`tests/dedupe.test.ts`).
+- Shuffled input — including a reversed two-edge chain — recovers the true order (`tests/reconstruct.test.ts`, `tests/reconstruct.property.test.ts`).
+- Missing alerts become flagged gaps with their net movement (`tests/gaps.test.ts`, `tests/report.test.ts`).
+- Ambiguous orderings are counted and reported, never guessed (`tests/ambiguity.test.ts`, `tests/report.test.ts`).
+- A timestamp conflict is shown with both orderings (`tests/report.test.ts`, `tests/cli.test.ts`).
+- Mixed `acct`-tagged and untagged accounts stay separate and are flagged `UNTAGGED_ACCOUNTS` (`tests/report.test.ts`, `tests/cli.test.ts`).
+- Output over 64 KiB survives a real pipe (`tests/cli.test.ts`).
 
 `npm ci && npm test` on a fresh clone is the whole check.
 
